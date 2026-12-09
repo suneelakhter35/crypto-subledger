@@ -9,12 +9,14 @@
 - [x] Connect GitHub repository and push initial scaffold
 
 ## Milestone 1 — Persistent accounting core
-- [ ] SQLAlchemy models and Alembic migrations
-- [ ] Organization and tenant scoping
-- [ ] Chart of accounts
-- [ ] Journal entry and line persistence
-- [ ] Atomic posting and reversal workflow
-- [ ] Trial balance endpoint and tests
+- [x] SQLAlchemy models and initial Alembic migration
+- [x] Organization records and organization-scoped account/journal queries
+- [x] Chart of accounts CRUD foundation
+- [x] Journal entry and line persistence
+- [x] Balanced posting validation and reversal workflow
+- [x] Trial balance endpoint and API tests
+- [ ] Authentication, authorization, and hardened tenant isolation
+- [ ] Period close controls and immutable audit-event history
 
 ## Milestone 2 — Import pipeline
 - [ ] CSV import framework
