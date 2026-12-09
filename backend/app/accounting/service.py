@@ -62,6 +62,7 @@ def post_journal_entry(db: Session, organization_id: str, entry_id: str) -> Jour
     entry = db.scalar(
         select(JournalEntry).options(joinedload(JournalEntry.lines))
         .where(JournalEntry.id == entry_id, JournalEntry.organization_id == organization_id)
+        .with_for_update()
     )
     if entry is None:
         raise HTTPException(status_code=404, detail="Journal entry not found")
