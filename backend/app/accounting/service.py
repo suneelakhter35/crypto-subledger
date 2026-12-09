@@ -60,7 +60,7 @@ def create_journal_entry(db: Session, organization_id: str, payload: JournalEntr
 
 def post_journal_entry(db: Session, organization_id: str, entry_id: str) -> JournalEntry:
     entry = db.scalar(
-        select(JournalEntry).options(joinedload(JournalEntry.lines))
+        select(JournalEntry)
         .where(JournalEntry.id == entry_id, JournalEntry.organization_id == organization_id)
         .with_for_update()
     )
