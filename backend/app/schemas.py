@@ -67,6 +67,7 @@ class JournalLineRead(BaseModel):
 
 
 class JournalEntryRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
     id: str
     organization_id: str
     entry_number: str
