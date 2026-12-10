@@ -5,8 +5,10 @@ This milestone adds an organization-scoped wallet registry and canonical blockch
 
 ## Import contract
 - EVM addresses and transaction hashes are validated and normalized.
-- Log-based events use log index in identity so multiple token logs in one transaction are retained.
-- Unique identity: wallet + transaction hash + event type + log index (or event type discriminator for non-log events).
+- Token log events require a log index; internal transfers require a trace index.
+- Event identity is wallet + transaction hash + event type + log index / trace index. A top-level normal transaction uses one transaction-level identity.
+- Duplicate events already stored or repeated within one batch are skipped and counted.
+- Concurrent imports are protected by a database unique constraint; a conflicting concurrent batch returns HTTP 409 for retry.
 - Batch size is capped at 500; upstream adapters should paginate.
 - Raw source payload is retained for traceability.
 - Every event starts in needs_review / unreviewed; ingestion never posts accounting entries automatically.

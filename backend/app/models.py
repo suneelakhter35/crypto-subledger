@@ -1,11 +1,24 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Numeric, String, UniqueConstraint
+
+from sqlalchemy import (
+    JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Index,
+    Numeric, String, UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from app.db import Base
-def new_id() -> str: return str(uuid4())
-def utcnow() -> datetime: return datetime.now(timezone.utc)
+
+
+def new_id() -> str:
+    return str(uuid4())
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 class Organization(Base):
     __tablename__ = "organizations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -14,6 +27,8 @@ class Organization(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     accounts: Mapped[list["Account"]] = relationship(back_populates="organization")
     journal_entries: Mapped[list["JournalEntry"]] = relationship(back_populates="organization")
+
+
 class Account(Base):
     __tablename__ = "accounts"
     __table_args__ = (UniqueConstraint("organization_id", "code", name="uq_account_org_code"),)
@@ -25,9 +40,14 @@ class Account(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     organization: Mapped[Organization] = relationship(back_populates="accounts")
+
+
 class JournalEntry(Base):
     __tablename__ = "journal_entries"
-    __table_args__ = (UniqueConstraint("organization_id", "entry_number", name="uq_journal_org_number"), UniqueConstraint("reversal_of_id", name="uq_journal_reversal_of"))
+    __table_args__ = (
+        UniqueConstraint("organization_id", "entry_number", name="uq_journal_org_number"),
+        UniqueConstraint("reversal_of_id", name="uq_journal_reversal_of"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), nullable=False, index=True)
     entry_number: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -39,9 +59,14 @@ class JournalEntry(Base):
     posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     organization: Mapped[Organization] = relationship(back_populates="journal_entries")
     lines: Mapped[list["JournalLine"]] = relationship(back_populates="journal_entry", cascade="all, delete-orphan")
+
+
 class JournalLine(Base):
     __tablename__ = "journal_lines"
-    __table_args__ = (CheckConstraint("amount > 0", name="ck_journal_line_positive_amount"), CheckConstraint("side IN ('debit', 'credit')", name="ck_journal_line_side"))
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="ck_journal_line_positive_amount"),
+        CheckConstraint("side IN ('debit', 'credit')", name="ck_journal_line_side"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     journal_entry_id: Mapped[str] = mapped_column(ForeignKey("journal_entries.id"), nullable=False, index=True)
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), nullable=False, index=True)
@@ -50,11 +75,13 @@ class JournalLine(Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     journal_entry: Mapped[JournalEntry] = relationship(back_populates="lines")
     account: Mapped[Account] = relationship()
-from sqlalchemy import JSON, Index
+
 
 class BlockchainWallet(Base):
     __tablename__ = "blockchain_wallets"
-    __table_args__ = (UniqueConstraint("organization_id", "chain_id", "address", name="uq_wallet_org_chain_address"),)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "chain_id", "address", name="uq_wallet_org_chain_address"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), nullable=False, index=True)
     chain_id: Mapped[int] = mapped_column(nullable=False)
@@ -62,9 +89,14 @@ class BlockchainWallet(Base):
     label: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
+
 class BlockchainTransaction(Base):
     __tablename__ = "blockchain_transactions"
-    __table_args__ = (UniqueConstraint("wallet_id", "event_key", name="uq_blockchain_wallet_event"), Index("ix_blockchain_org_timestamp", "organization_id", "block_timestamp"), CheckConstraint("amount >= 0", name="ck_blockchain_amount_nonnegative"))
+    __table_args__ = (
+        UniqueConstraint("wallet_id", "event_key", name="uq_blockchain_wallet_event"),
+        Index("ix_blockchain_org_timestamp", "organization_id", "block_timestamp"),
+        CheckConstraint("amount >= 0", name="ck_blockchain_amount_nonnegative"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), nullable=False, index=True)
     wallet_id: Mapped[str] = mapped_column(ForeignKey("blockchain_wallets.id"), nullable=False, index=True)
@@ -73,6 +105,7 @@ class BlockchainTransaction(Base):
     tx_hash: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     tx_type: Mapped[str] = mapped_column(String(24), nullable=False)
     log_index: Mapped[int | None] = mapped_column(nullable=True)
+    trace_index: Mapped[str | None] = mapped_column(String(128), nullable=True)
     block_number: Mapped[int] = mapped_column(nullable=False)
     block_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     from_address: Mapped[str | None] = mapped_column(String(128))
