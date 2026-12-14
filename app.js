@@ -1,0 +1,1588 @@
+
+const KEY='cryptoSubLedger_v2';
+const seed={transactions:[],
+accounts:[['1000','Cash and fiat','Asset'],['1100','Crypto assets','Asset'],['1200','Exchange receivable','Asset'],['2000','Exchange payable','Liability'],['3000','Owner equity','Equity'],['4000','Realized gains','Income'],['5000','Trading fees','Expense']],
+settings:{org:'My Crypto Business',currency:'USD',method:'FIFO',country:'US'}};
+let db=JSON.parse(localStorage.getItem(KEY)||'null')||JSON.parse(JSON.stringify(seed));
+if(!Array.isArray(db.journalEntries))db.journalEntries=[];
+if(!db.settings.country||db.settings.country==='Not configured'){
+db.settings.country='US';
+localStorage.setItem(KEY,JSON.stringify(db));
+}
+const file=location.pathname.split('/').pop()||'index.html',page=file.replace('.html','');
+let transactionTab='all';
+const nav=[
+  ['index','◉ Overview','index.html'],
+  ['transactions','⇄ Transactions','transactions.html'],
+  ['import-export','⇅ Import / Export','import-export.html'],
+  ['wallets','◉ Wallets','wallets.html'],
+  ['pricing','◇ Pricing','pricing.html'],
+  ['assets','▦ Assets','assets.html'],
+  ['categories','◫ Categories','categories.html'],
+  ['reports','▥ Reports','reports.html'],
+  ['journal','≡ General Ledger','journal.html'],
+  ['tax','% Crypto Tax','tax.html'],
+  ['accounts','≡ Chart of Accounts','accounts.html'],
+  ['settings','⚙ Settings','settings.html']
+];
+let dashboardRange='90d';
+const moneyIn=(n,currency)=>new Intl.NumberFormat('en-US',{style:'currency',currency}).format(+n||0);
+const money=n=>moneyIn(n,db.settings.currency);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const statusBadge=(text,tone='unavailable')=>`<span class="status-badge ${tone}">${esc(text)}</span>`;
+const val=t=>t.qty*t.price;
+const costBasisMethods=['FIFO','LIFO','Average Cost'];
+const transactionCategories=['Trading','Wallet movement','Income','Operating expense','Other'];
+const numeric=n=>Number.isFinite(Number(n))?Number(n):0;
+function defaultCategory(type){
+  if(['Buy','Sell'].includes(type))return'Trading';
+  if(['Deposit','Withdrawal','Transfer'].includes(type))return'Wallet movement';
+  if(type==='Reward')return'Income';
+  if(type==='Fee')return'Operating expense';
+  return'Other';
+}
+function transactionCategory(tx){
+  return transactionCategories.includes(tx.category)?tx.category:defaultCategory(tx.type);
+}
+function ensureAccountingSchema(){
+  const required=[
+    ['4100','Crypto rewards income','Income'],
+    ['5100','Realized losses','Expense']
+  ];
+  let changed=false;
+  for(const account of required){
+    if(!db.accounts.some(existing=>String(existing[0])===account[0])){
+      db.accounts.push(account);changed=true;
+    }
+  }
+  if(changed)save();
+}
+function moneyRound(value){
+  return Number.isFinite(Number(value))?Math.round((Number(value)+Number.EPSILON)*100)/100:NaN;
+}
+function journalAmount(value){
+  return Math.round(moneyRound(value)*100);
+}
+function accountName(code){
+  const account=db.accounts.find(item=>String(item[0])===String(code));
+  return account?String(account[1]):`Account ${code}`;
+}
+function activeJournalEntry(transactionId){
+  return db.journalEntries.find(entry=>Number(entry.transactionId)===Number(transactionId)&&entry.status==='Posted'&&!entry.reverses);
+}
+function journalStatus(tx){
+  if(tx.accountingStatus)return tx.accountingStatus;
+  return activeJournalEntry(tx.id)?'Posted':'Not posted';
+}
+function journalLine(code,debit,credit,asset='',quantity=0){
+  return{accountCode:String(code),accountName:accountName(code),debit:moneyRound(debit),credit:moneyRound(credit),asset,quantity};
+}
+function saveJournalEntry(tx,lines,memo,isReversal=false,reverses=''){
+  const debit=lines.reduce((sum,line)=>sum+journalAmount(line.debit),0);
+  const credit=lines.reduce((sum,line)=>sum+journalAmount(line.credit),0);
+  if(!lines.length||debit!==credit||lines.some(line=>!Number.isFinite(line.debit)||!Number.isFinite(line.credit)||line.debit<0||line.credit<0)){
+    tx.accountingStatus='Pending: journal did not balance';
+    return null;
+  }
+  const id=`J-${Date.now()}-${Math.floor(Math.random()*10000)}`;
+  const entry={id,transactionId:tx.id,date:tx.date,currency:db.settings.currency,memo,status:'Posted',createdAt:new Date().toISOString(),lines,isReversal,reverses};
+  db.journalEntries.push(entry);
+  tx.journalEntryId=id;
+  tx.accountingStatus=isReversal?'Not posted':`Posted · ${id}`;
+  return entry;
+}
+function reverseJournalEntries(tx,reason){
+  const active=db.journalEntries.filter(entry=>Number(entry.transactionId)===Number(tx.id)&&entry.status==='Posted'&&!entry.reverses);
+  for(const entry of active){
+    entry.status='Reversed';entry.reversedAt=new Date().toISOString();entry.reversalReason=reason;
+    const lines=entry.lines.map(line=>journalLine(line.accountCode,line.credit,line.debit,line.asset,line.quantity));
+    const reversal=saveJournalEntry(tx,lines,`Reversal of ${entry.id}: ${reason}`,true,entry.id);
+    if(reversal)reversal.transactionId=entry.transactionId;
+  }
+  return active.length>0;
+}
+function postTransaction(tx){
+  if(activeJournalEntry(tx.id)){tx.accountingStatus=`Posted · ${activeJournalEntry(tx.id).id}`;return true}
+  const amount=transactionPrice(tx);
+  if(amount===null){tx.accountingStatus='Pending: missing reporting-currency price';return false}
+  const gross=moneyRound(amount);
+  if(!Number.isFinite(gross)||gross<=0){tx.accountingStatus='Pending: missing reporting-currency price';return false}
+  const fee=transactionFee(tx);
+  if(fee===null){tx.accountingStatus='Pending: fee needs valuation';return false}
+  const valuedFee=moneyRound(fee);
+  if(!Number.isFinite(valuedFee)||valuedFee<0){tx.accountingStatus='Pending: invalid fee';return false}
+  let lines=[];
+  if(tx.type==='Buy'){
+    lines=[journalLine('1100',gross+valuedFee,0,tx.asset,Number(tx.qty)||0),journalLine('1000',0,gross+valuedFee)];
+  }else if(tx.type==='Sell'){
+    const tax=calculateTaxResults(db.transactions,db.settings.method);
+    const sale=tax.sales.find(item=>Number(item.tx.id)===Number(tx.id));
+    if(!sale||!sale.complete){tx.accountingStatus=sale?.unknownQty>1e-10?'Pending: cost basis incomplete':'Pending: sale needs price or fee review';return false}
+    if(sale.fee===null){tx.accountingStatus='Pending: fee needs valuation';return false}
+    const saleGross=moneyRound(sale.grossProceeds),saleFee=moneyRound(sale.fee),basis=moneyRound(sale.costBasis);
+    if(!Number.isFinite(saleGross)||!Number.isFinite(saleFee)||!Number.isFinite(basis)||saleGross<saleFee||basis<0){tx.accountingStatus='Pending: invalid sale values';return false}
+    lines=[journalLine('1000',saleGross-saleFee,0),journalLine('1100',0,basis,tx.asset,Number(tx.qty)||0)];
+    if(saleFee>0)lines.push(journalLine('5000',saleFee,0));
+    const gain=moneyRound(saleGross-basis);
+    if(gain>0)lines.push(journalLine('4000',0,gain));
+    else if(gain<0)lines.push(journalLine('5100',Math.abs(gain),0));
+  }else if(tx.type==='Reward'){
+    if(valuedFee>0){tx.accountingStatus='Pending: reward fee needs review';return false}
+    lines=[journalLine('1100',gross,0,tx.asset,Number(tx.qty)||0),journalLine('4100',0,gross)];
+  }else if(tx.type==='Fee'){
+    if(valuedFee>0){tx.accountingStatus='Pending: fee transaction needs review';return false}
+    lines=[journalLine('5000',gross,0),journalLine('1100',0,gross,tx.asset,Number(tx.qty)||0)];
+  }else{
+    tx.accountingStatus='Pending: movement needs wallet/account mapping';
+    return false;
+  }
+  return Boolean(saveJournalEntry(tx,lines,`${tx.type} · ${tx.asset}`));
+}
+function postPendingTransactions(transactions){
+  for(const tx of transactions)postTransaction(tx);
+}
+function rebuildPostedSales(){
+  for(const tx of db.transactions.filter(item=>item.type==='Sell'&&activeJournalEntry(item.id))){
+    reverseJournalEntries(tx,'Cost-basis method changed');
+    postTransaction(tx);
+  }
+}
+function transactionCurrency(tx){
+  if(tx.priceCurrency)return tx.priceCurrency;
+  const source=String(tx.priceSource||'').match(/\((USD|EUR|GBP|AUD|CAD|PKR)\)/);
+  return source?source[1]:'USD';
+}
+function transactionPrice(tx){
+  const qty=Number(tx.qty),price=Number(tx.price);
+  if(!Number.isFinite(qty)||qty<=0||!Number.isFinite(price)||price<=0||transactionCurrency(tx)!==db.settings.currency)return null;
+  return qty*price;
+}
+function transactionFee(tx){
+  const fee=Number(tx.fee)||0;
+  if(fee<=0)return 0;
+  if(tx.feeAsset||String(tx.source||'').startsWith('etherscan'))return null;
+  const currency=tx.feeCurrency||tx.priceCurrency||'USD';
+  return currency===db.settings.currency?fee:null;
+}
+function feeDisplay(tx){
+  const fee=Number(tx.fee)||0;
+  if(fee<=0)return money(0);
+  if(tx.feeAsset||String(tx.source||'').startsWith('etherscan'))return `${quantity(fee)} ${tx.feeAsset||'ETH'}`;
+  return moneyIn(fee,tx.feeCurrency||tx.priceCurrency||'USD');
+}
+function transactionYear(tx){
+  const year=String(tx.date||'').slice(0,4);
+  return /^\d{4}$/.test(year)?Number(year):null;
+}
+function isLongTermHolding(acquiredDate,soldDate){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(acquiredDate||''))||!/^\d{4}-\d{2}-\d{2}$/.test(String(soldDate||'')))return null;
+  const acquired=new Date(`${acquiredDate}T00:00:00Z`),sold=new Date(`${soldDate}T00:00:00Z`);
+  if(Number.isNaN(acquired.getTime())||Number.isNaN(sold.getTime())||sold<=acquired)return false;
+  const anniversary=new Date(acquired);
+  anniversary.setUTCFullYear(anniversary.getUTCFullYear()+1);
+  return sold>anniversary;
+}
+function calculateTaxResults(transactions,method){
+  if(!costBasisMethods.includes(method))return{supported:false,method,sales:[],totalProceeds:0,totalKnownBasis:0,totalGain:0,completeCount:0,missingPriceCount:0,unknownBasisCount:0};
+  const inventories=new Map(),sales=[],pairedDeposits=new Set(),transferOut=new Map();
+  const ordered=[...transactions].map((tx,index)=>({tx,index})).sort((a,b)=>String(a.tx.date||'').localeCompare(String(b.tx.date||''))||a.index-b.index);
+  const tolerance=1e-10,transferGroups=new Map();
+  const accountKey=tx=>String(tx.accountId||'__unassigned__');
+  const lotsFor=(asset,account,create=false)=>{
+    let accounts=inventories.get(asset);
+    if(!accounts&&create){accounts=new Map();inventories.set(asset,accounts)}
+    let lots=accounts?.get(account);
+    if(!lots&&create){lots=[];accounts.set(account,lots)}
+    return lots||[];
+  };
+  for(const {tx} of ordered){
+    if(!tx.txHash||!tx.accountId||!['Withdrawal','Deposit'].includes(tx.type))continue;
+    const asset=String(tx.asset||'').trim().toUpperCase(),event=tx.logIndex??tx.traceId??'';
+    const key=`${String(tx.txHash).toLowerCase()}|${asset}|${tx.chainId||tx.network||''}|${event}`;
+    if(!transferGroups.has(key))transferGroups.set(key,{out:[],in:[]});
+    transferGroups.get(key)[tx.type==='Withdrawal'?'out':'in'].push(tx);
+  }
+  for(const group of transferGroups.values()){
+    const usedDeposits=new Set();
+    for(const outgoing of group.out){
+      const outQty=Number(outgoing.qty);
+      if(!Number.isFinite(outQty)||outQty<=0)continue;
+      const deposit=group.in.find(candidate=>{
+        if(usedDeposits.has(candidate)||accountKey(candidate)===accountKey(outgoing))return false;
+        const inQty=Number(candidate.qty),fee=String(outgoing.feeAsset||'').toUpperCase()===String(outgoing.asset||'').toUpperCase()?Number(outgoing.fee)||0:0;
+        const allowed=Math.max(1e-8,Math.min(outQty,inQty)*1e-8);
+        return Number.isFinite(inQty)&&inQty>0&&outQty+allowed>=inQty&&outQty-inQty<=fee+allowed;
+      });
+      if(!deposit)continue;
+      usedDeposits.add(deposit);pairedDeposits.add(deposit);
+      transferOut.set(outgoing,{deposit,quantity:Number(deposit.qty),consume:outQty});
+    }
+  }
+  ordered.sort((a,b)=>String(a.tx.date||'').localeCompare(String(b.tx.date||''))||
+    Number(transferOut.has(b.tx))-Number(transferOut.has(a.tx))||a.index-b.index);
+  let eventOrder=0;
+  for(const {tx} of ordered){
+    const currentOrder=eventOrder++;
+    const asset=String(tx.asset||'').trim().toUpperCase();
+    const qty=Number(tx.qty);
+    if(!asset||!Number.isFinite(qty)||qty<=0)continue;
+    if(['Buy','Reward','Deposit'].includes(tx.type)){
+      if(pairedDeposits.has(tx))continue;
+      const priceValue=transactionPrice(tx),fee=transactionFee(tx);
+      let basis=null;
+      if(tx.type!=='Deposit'&&priceValue!==null&&fee!==null)basis=priceValue+fee;
+      const lots=lotsFor(asset,accountKey(tx),true);
+      lots.push({qty,basis,unitBasis:basis===null?null:basis/qty,date:tx.date,type:tx.type,sequence:currentOrder});
+      continue;
+    }
+    const transfer=transferOut.get(tx);
+    if(transfer){
+      const source=lotsFor(asset,accountKey(tx)),destination=lotsFor(asset,accountKey(transfer.deposit),true);
+      let consume=transfer.consume,move=transfer.quantity;
+      for(const lot of [...source].sort((a,b)=>a.sequence-b.sequence)){
+        if(consume<=tolerance)break;
+        if(lot.qty<=tolerance)continue;
+        const removed=Math.min(consume,lot.qty),moved=Math.min(move,removed);
+        if(moved>tolerance){
+          const basis=lot.unitBasis===null?null:lot.unitBasis*moved;
+          destination.push({...lot,qty:moved,basis});
+          move-=moved;
+        }
+        lot.qty-=removed;
+        if(lot.basis!==null)lot.basis=Math.max(0,lot.basis-(lot.unitBasis||0)*removed);
+        consume-=removed;
+      }
+      if(move>tolerance)destination.push({qty:move,basis:null,unitBasis:null,date:tx.date,type:'Transfer (basis unknown)',sequence:currentOrder});
+      continue;
+    }
+    if(tx.type!=='Sell')continue;
+    const lots=lotsFor(asset,accountKey(tx));
+    lots.sort((a,b)=>a.sequence-b.sequence);
+    let remaining=qty,costBasis=0,unknownQty=0;
+    const matches=[];
+    if(method==='Average Cost'){
+      const knownLots=lots.filter(lot=>lot.basis!==null&&lot.qty>tolerance);
+      const knownQty=knownLots.reduce((sum,lot)=>sum+lot.qty,0);
+      const knownBasis=knownLots.reduce((sum,lot)=>sum+lot.basis,0);
+      const knownUsed=Math.min(remaining,knownQty);
+      if(knownQty>tolerance&&knownUsed>0){
+        const average=knownBasis/knownQty;
+        costBasis+=average*knownUsed;
+        const fraction=knownUsed/knownQty;
+        for(const lot of knownLots){
+          const used=lot.qty*fraction;
+          matches.push({date:lot.date,type:lot.type,quantity:used,basis:lot.unitBasis===null?null:lot.unitBasis*used});
+          lot.qty*=1-fraction;lot.basis*=1-fraction;
+        }
+        remaining-=knownUsed;
+      }
+      const unknownLots=lots.filter(lot=>lot.basis===null&&lot.qty>tolerance);
+      for(const lot of unknownLots){
+        if(remaining<=tolerance)break;
+        const used=Math.min(remaining,lot.qty);
+        lot.qty-=used;unknownQty+=used;remaining-=used;
+        matches.push({date:lot.date,type:lot.type,quantity:used,basis:null});
+      }
+    }else{
+      const selection=method==='LIFO'?[...lots].reverse():lots;
+      for(const lot of selection){
+        if(remaining<=tolerance)break;
+        if(lot.qty<=tolerance)continue;
+        const used=Math.min(remaining,lot.qty);
+        if(lot.basis===null){unknownQty+=used;matches.push({date:lot.date,type:lot.type,quantity:used,basis:null})}
+        else{
+          const basis=lot.unitBasis*used;
+          costBasis+=basis;
+          lot.basis=Math.max(0,lot.basis-basis);
+          matches.push({date:lot.date,type:lot.type,quantity:used,basis});
+        }
+        lot.qty-=used;remaining-=used;
+      }
+    }
+    unknownQty+=Math.max(0,remaining);
+    if(remaining>tolerance)matches.push({date:'',type:'Unmatched',quantity:remaining,basis:null});
+    const grossProceeds=transactionPrice(tx);
+    const fee=transactionFee(tx);
+    const netProceeds=grossProceeds===null||fee===null?null:grossProceeds-fee;
+    const complete=netProceeds!==null&&unknownQty<=tolerance;
+    sales.push({tx,asset,qty,grossProceeds,fee,netProceeds,costBasis,unknownQty,complete,gain:complete?netProceeds-costBasis:null,matches});
+  }
+  const knownProceeds=sales.reduce((sum,sale)=>sum+(sale.grossProceeds??0),0);
+  const totalKnownBasis=sales.reduce((sum,sale)=>sum+sale.costBasis,0);
+  return{
+    supported:true,method,sales,totalProceeds:knownProceeds,totalKnownBasis,
+    totalGain:sales.reduce((sum,sale)=>sum+(sale.gain??0),0),
+    completeCount:sales.filter(sale=>sale.complete).length,
+    missingPriceCount:sales.filter(sale=>sale.grossProceeds===null).length,
+    unknownBasisCount:sales.filter(sale=>sale.unknownQty>tolerance).length
+  };
+}
+function save(){localStorage.setItem(KEY,JSON.stringify(db))}
+function setTheme(theme,persist=false){document.documentElement.dataset.theme=theme;if(persist)localStorage.setItem('subledger-theme',theme);const button=document.querySelector('#themeToggle');if(button){button.setAttribute('aria-label',`Switch to ${theme==='dark'?'light':'dark'} mode`);button.setAttribute('aria-pressed',String(theme==='dark'))}}
+function toggleTheme(){setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark',true)}
+function shell(title,content){
+  document.title='Apna SubLedger | '+title;
+  const isOverview=page==='index';
+  const theme=document.documentElement.dataset.theme==='dark'?'dark':'light';
+  const themeButton=`<button type="button" class="theme-toggle" id="themeToggle" aria-label="Switch to ${theme==='dark'?'light':'dark'} mode" aria-pressed="${theme==='dark'}" onclick="toggleTheme()"><span class="theme-toggle-track" aria-hidden="true"><svg class="theme-icon sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"></path></svg><svg class="theme-icon moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20.2 15.4A8.5 8.5 0 0 1 8.6 3.8 8.5 8.5 0 1 0 20.2 15.4Z"></path></svg><span class="theme-toggle-thumb"></span></span></button>`;
+  document.querySelector('#app').innerHTML=`<div class="shell"><aside class="side"><div class="brand">◈ Apna <span>SubLedger</span></div><nav class="nav" aria-label="Main navigation"><small>WORKSPACE</small>${nav.map(n=>`<a class="${page===n[0]?'active':''}" href="${n[2]}">${n[1]}</a>`).join('')}</nav><p class="small side-foot">Private local workspace<br>Data stays in this browser</p></aside><main><header class="top"><div class="top-title"><div class="kicker">${isOverview?'PORTFOLIO OVERVIEW':'CRYPTO ACCOUNTING WORKSPACE'}</div><h1>${title}</h1><div class="muted">${esc(db.settings.org)}${isOverview?'':` · ${db.settings.currency}`}</div></div><div class="top-actions">${themeButton}${isOverview?'<span class="sync-status"><span aria-hidden="true">●</span> Private · Local</span>':'<span class="pill">● Local workspace</span>'}</div></header>${content}<div class="foot">Prototype only · Data stays in this browser · Back up regularly.</div></main></div>`;
+}
+function table(rows){return `<div class="tablewrap"><table><thead><tr><th>DATE</th><th>ASSET</th><th>TYPE</th><th>CATEGORY</th><th>QUANTITY</th><th>UNIT PRICE</th><th>VALUE</th><th>FEE</th><th>REVIEW</th><th>ACCOUNTING</th><th>RECONCILIATION</th><th></th></tr></thead><tbody>${rows.length?rows.map(t=>`<tr><td>${esc(t.date)}</td><td><b>${esc(t.asset)}</b></td><td>${esc(t.type)}</td><td>${esc(transactionCategory(t))}</td><td>${t.qty}</td><td title="${esc(t.priceSource||'')}">${money(t.price)}</td><td class="${flowDirection(t)==='in'?'positive-amount':flowDirection(t)==='out'?'negative-amount':''}">${money(val(t))}</td><td>${esc(feeDisplay(t))}</td><td><span class="tag ${t.status==='Reviewed'?'':'pending'}">${esc(t.status||'Needs review')}</span></td><td><span class="tag ${journalStatus(t).startsWith('Posted')?'':'pending'}">${esc(journalStatus(t))}</span></td><td><button type="button" class="reconcile-toggle ${t.reconciled===true?'reconciled':'unreconciled'}" aria-pressed="${t.reconciled===true}" title="${t.reconciled===true?'Click to mark as not reconciled':'Click to mark as reconciled'}" onclick="toggleReconciliation(${Number(t.id)})"><span aria-hidden="true">●</span> ${t.reconciled===true?'Reconciled':'Not reconciled'}</button></td><td><div class="table-actions"><button class="btn alt" onclick="editTransaction(${Number(t.id)})">Edit</button><button class="btn alt" onclick="categorizeTransaction(${Number(t.id)})">Categorize</button><button class="btn alt" onclick="review(${Number(t.id)})">Review</button><button class="btn warn" onclick="removeTx(${Number(t.id)})">×</button></div></td></tr>`).join(''):'<tr><td colspan="12">No transactions yet.</td></tr>'}</tbody></table></div>`}
+function add(){
+  document.querySelector('#modal')?.remove();
+  document.body.insertAdjacentHTML('beforeend',`<dialog id="modal"><form id="txform"><h2>Add transaction</h2><div class="formgrid">
+    <div class="field"><label>Date</label><input name="date" type="date" required value="${new Date().toISOString().slice(0,10)}"></div>
+    <div class="field"><label>Asset</label><input name="asset" placeholder="BTC" required></div>
+    <div class="field"><label>Type</label><select name="type">${['Buy','Sell','Deposit','Withdrawal','Transfer','Reward','Fee'].map(x=>`<option>${x}</option>`)}</select></div>
+    <div class="field"><label>Quantity</label><input name="qty" type="number" min="0" step="any" required></div>
+    <div class="field"><label>Unit price (${db.settings.currency})</label><input name="price" type="number" min="0" step="any" required></div>
+    <div class="field"><label>Fee (${db.settings.currency})</label><input name="fee" type="number" min="0" step="any" value="0"></div>
+    <div class="field"><label for="txFrom">From Address</label><input id="txFrom" name="from" type="text" autocomplete="off" placeholder="Source wallet address"></div>
+    <div class="field"><label for="txTo">To Address</label><input id="txTo" name="to" type="text" autocomplete="off" placeholder="Destination wallet address"></div>
+    <div class="field"><label for="txWallet">Wallet Name</label><input id="txWallet" name="wallet" type="text" autocomplete="off" placeholder="Wallet or exchange name"></div>
+  </div><div class="actions"><button type="button" class="btn alt" onclick="modal.close()">Cancel</button> <button class="btn">Save</button></div></form></dialog>`);
+  const dialog=document.getElementById('modal');
+  dialog.showModal();
+  document.getElementById('txform').onsubmit=e=>{
+    e.preventDefault();
+    const form=new FormData(e.currentTarget),type=form.get('type');
+    const tx={id:Date.now(),date:form.get('date'),asset:String(form.get('asset')).trim().toUpperCase(),type,category:defaultCategory(type),qty:Number(form.get('qty')),price:Number(form.get('price')),priceCurrency:db.settings.currency,fee:Number(form.get('fee'))||0,feeCurrency:db.settings.currency,from:String(form.get('from')||'').trim(),to:String(form.get('to')||'').trim(),wallet:String(form.get('wallet')||'').trim(),status:'Needs review',reconciled:false};
+    db.transactions.push(tx);postTransaction(tx);save();dialog.close();render();
+  };
+  dialog.addEventListener('close',()=>dialog.remove());
+}
+function review(id){let t=db.transactions.find(x=>x.id===id);t.status=t.status==='Reviewed'?'Needs review':'Reviewed';save();render()}
+function toggleReconciliation(id){
+  const tx=db.transactions.find(item=>Number(item.id)===Number(id));if(!tx)return;
+  tx.reconciled=tx.reconciled!==true;
+  if(tx.reconciled)tx.reconciledAt=new Date().toISOString();
+  else delete tx.reconciledAt;
+  save();render();
+}
+function categorizeTransaction(id){
+  const tx=db.transactions.find(item=>Number(item.id)===Number(id));if(!tx)return;
+  document.querySelector('#modal')?.remove();
+  const options=transactionCategories.map(category=>`<option ${category===transactionCategory(tx)?'selected':''}>${esc(category)}</option>`).join('');
+  document.body.insertAdjacentHTML('beforeend',`<dialog id="modal"><form id="categoryForm"><h2>Categorize transaction</h2><p class="small">${esc(tx.date)} · ${esc(tx.asset)} · ${esc(tx.type)}</p><div class="field"><label for="transactionCategory">Category</label><select id="transactionCategory" name="category">${options}</select></div><div class="actions"><button type="button" class="btn alt" onclick="modal.close()">Cancel</button> <button class="btn">Save category</button></div></form></dialog>`);
+  const dialog=document.getElementById('modal');
+  dialog.showModal();
+  document.getElementById('categoryForm').onsubmit=e=>{
+    e.preventDefault();tx.category=new FormData(e.currentTarget).get('category');save();dialog.close();render();
+  };
+  dialog.addEventListener('close',()=>dialog.remove());
+}
+function editTransaction(id){
+  const tx=db.transactions.find(item=>Number(item.id)===Number(id));if(!tx)return;
+  document.querySelector('#modal')?.remove();
+  const types=['Buy','Sell','Deposit','Withdrawal','Transfer','Reward','Fee'];
+  const currencies=['USD','PKR','EUR','GBP','CAD','AUD'];
+  const priceCurrency=transactionCurrency(tx);
+  const priorPrice=Number(tx.price);
+  const priorAsset=String(tx.asset||'').toUpperCase();
+  const priorType=tx.type;
+  const feeAsset=tx.feeAsset||(Number(tx.fee)>0&&String(tx.source||'').startsWith('etherscan')?'ETH':'');
+  const feeCurrency=tx.feeCurrency||tx.priceCurrency||'USD';
+  const feeOptions=currencies.map(currency=>`<option value="${currency}" ${!feeAsset&&currency===feeCurrency?'selected':''}>${currency}</option>`).join('')+
+    (feeAsset?`<option value="asset:${esc(feeAsset)}" selected>${esc(feeAsset)} (crypto)</option>`:'');
+  document.body.insertAdjacentHTML('beforeend',`<dialog id="modal"><form id="txform"><h2>Edit transaction</h2><div class="formgrid">
+    <div class="field"><label>Date</label><input name="date" type="date" required value="${esc(tx.date)}"></div>
+    <div class="field"><label>Asset</label><input name="asset" required value="${esc(tx.asset)}"></div>
+    <div class="field"><label>Type</label><select name="type">${types.map(type=>`<option ${type===tx.type?'selected':''}>${type}</option>`).join('')}</select></div>
+    <div class="field"><label>Quantity</label><input name="qty" type="number" min="0" step="any" required value="${esc(tx.qty)}"></div>
+    <div class="field"><label>Unit price</label><input name="price" type="number" min="0" step="any" required value="${esc(tx.price)}"></div>
+    <div class="field"><label>Price currency</label><select name="priceCurrency">${currencies.map(currency=>`<option ${currency===priceCurrency?'selected':''}>${currency}</option>`).join('')}</select></div>
+    <div class="field"><label>Fee amount</label><input name="fee" type="number" min="0" step="any" value="${esc(tx.fee||0)}"></div>
+    <div class="field"><label>Fee unit</label><select name="feeUnit">${feeOptions}</select></div>
+    <div class="field"><label for="txFrom">From Address</label><input id="txFrom" name="from" type="text" autocomplete="off" value="${esc(tx.from||'')}" placeholder="Source wallet address"></div>
+    <div class="field"><label for="txTo">To Address</label><input id="txTo" name="to" type="text" autocomplete="off" value="${esc(tx.to||'')}" placeholder="Destination wallet address"></div>
+    <div class="field"><label for="txWallet">Wallet Name</label><input id="txWallet" name="wallet" type="text" autocomplete="off" value="${esc(tx.wallet||'')}" placeholder="Wallet or exchange name"></div>
+  </div><p class="small">Classify withdrawals carefully: a transfer between your wallets is not a sale. Crypto-denominated fees are not included in fiat proceeds until valued.</p><div class="actions"><button type="button" class="btn alt" onclick="modal.close()">Cancel</button> <button class="btn">Save changes</button></div></form></dialog>`);
+  modal.showModal();
+  txform.onsubmit=e=>{
+    e.preventDefault();const form=new FormData(txform),unit=form.get('feeUnit');
+    reverseJournalEntries(tx,'Transaction details edited');
+    tx.date=form.get('date');tx.asset=String(form.get('asset')).trim().toUpperCase();tx.type=form.get('type');
+    tx.qty=Number(form.get('qty'));tx.price=Number(form.get('price'));tx.priceCurrency=form.get('priceCurrency');tx.fee=Number(form.get('fee'))||0;
+    tx.from=String(form.get('from')||'').trim();tx.to=String(form.get('to')||'').trim();tx.wallet=String(form.get('wallet')||'').trim();
+    if(tx.type!==priorType&&tx.category===defaultCategory(priorType))tx.category=defaultCategory(tx.type);
+    if(tx.price!==priorPrice||tx.priceCurrency!==priceCurrency||tx.asset!==priorAsset)delete tx.priceSource;
+    if(String(unit).startsWith('asset:')){tx.feeAsset=String(unit).slice(6);delete tx.feeCurrency}
+    else{delete tx.feeAsset;tx.feeCurrency=unit}
+    tx.status='Needs review';tx.reconciled=false;delete tx.reconciledAt;postTransaction(tx);save();modal.close();render();
+  };
+  modal.addEventListener('close',()=>modal.remove());
+}
+function removeTx(id){const tx=db.transactions.find(item=>Number(item.id)===Number(id));if(!tx||!confirm('Delete this transaction? Posted journal entries will be reversed for audit.'))return;reverseJournalEntries(tx,'Transaction deleted');db.transactions=db.transactions.filter(item=>Number(item.id)!==Number(id));save();render()}
+function csv(){let a=[['date','asset','type','category','quantity','unit_price','value','fee','from_address','to_address','wallet_name','status','reconciled','reconciled_at'],...db.transactions.map(t=>[t.date,t.asset,t.type,transactionCategory(t),t.qty,t.price,val(t),t.fee,t.from||'',t.to||'',t.wallet||'',t.status,t.reconciled===true,t.reconciledAt||''])];let link=document.createElement('a');link.href=URL.createObjectURL(new Blob([a.map(r=>r.map(value=>`"${String(value??'').replace(/"/g,'""')}"`).join(',')).join('\r\n')],{type:'text/csv'}));link.download='apna-subledger-transactions.csv';link.click()}
+function quantity(n){return new Intl.NumberFormat('en-US',{maximumFractionDigits:8}).format(Number(n)||0)}
+function flowDirection(tx){const type=String(tx.type||'').toLowerCase();if(['deposit','reward','buy'].includes(type))return'in';if(['withdrawal','sell','fee'].includes(type))return'out';return'neutral'}
+function inRange(tx,range){
+  if(range==='all')return true;
+  const date=new Date(`${tx.date}T00:00:00`);
+  if(Number.isNaN(date.getTime()))return false;
+  const now=new Date();
+  if(range==='ytd')return date.getFullYear()===now.getFullYear();
+  const days=range==='30d'?30:90;
+  const cutoff=new Date(now.getFullYear(),now.getMonth(),now.getDate()-days);
+  return date>=cutoff&&date<=now;
+}
+function dashboardHoldings(){
+  const assets=new Map();
+  for(const tx of db.transactions){
+    const direction=flowDirection(tx);
+    const asset=String(tx.asset||'').toUpperCase();
+    if(!asset)continue;
+    const source=String(tx.source||''),fee=Number(tx.fee)||0,feeAsset=String(tx.feeAsset||'').toUpperCase();
+    const separateCryptoFee=fee>0&&feeAsset&&tx.type!=='Fee'&&(/^(etherscan-|exchange-)/.test(source));
+    if(direction!=='neutral'||separateCryptoFee){
+      const holding=assets.get(asset)||{asset,qty:0,activity:0,sources:new Set()};
+      if(direction==='in')holding.qty+=Number(tx.qty)||0;
+      if(direction==='out')holding.qty-=Number(tx.qty)||0;
+      holding.activity+=1;holding.sources.add(walletSourceName(tx));assets.set(asset,holding);
+    }
+    if(separateCryptoFee){
+      const feeHolding=assets.get(feeAsset)||{asset:feeAsset,qty:0,activity:0,sources:new Set()};
+      feeHolding.qty-=fee;feeHolding.activity+=1;feeHolding.sources.add(walletSourceName(tx));assets.set(feeAsset,feeHolding);
+    }
+  }
+  return [...assets.values()].filter(x=>Math.abs(x.qty)>1e-10).map(item=>({...item,sources:[...item.sources]})).sort((a,b)=>Math.abs(b.qty)-Math.abs(a.qty));
+}
+const walletSourcePrefixes=['etherscan-','mempool-','solana-','exchange-'];
+function isWalletActivity(tx){return walletSourcePrefixes.some(source=>String(tx.source||'').startsWith(source))||Boolean(tx.wallet&&tx.wallet!=='Wallet not specified')}
+function walletSourceName(tx){
+  const source=String(tx.source||'');
+  if(tx.network){
+    const address=String(tx.wallet||'');
+    return address?`${tx.network} · ${address.slice(0,6)}…${address.slice(-4)}`:String(tx.network);
+  }
+  if(tx.wallet)return String(tx.wallet);
+  if(source.startsWith('etherscan-'))return'EVM wallet';
+  if(source.startsWith('mempool-'))return'Bitcoin';
+  if(source.startsWith('solana-'))return'Solana';
+  if(source.startsWith('exchange-'))return source.replace('exchange-','');
+  return source==='quick-entry'?'Manual entry':'Manual / imported';
+}
+function walletSourceGroups(transactions){
+  const groups=new Map();
+  for(const tx of transactions.filter(isWalletActivity)){
+    const source=String(tx.source||''),key=String(tx.accountId||`${source}:${tx.wallet||''}`);
+    const group=groups.get(key)||{label:walletSourceName(tx),type:source.startsWith('exchange-')?'Exchange':'Wallet / network',count:0};
+    group.count++;groups.set(key,group);
+  }
+  return [...groups.values()];
+}
+function marketPriceFor(asset){
+  const record=db.marketPrices?.[String(asset||'').toUpperCase()];
+  return record&&record.currency===db.settings.currency&&Number.isFinite(Number(record.price))?record:null;
+}
+function dashboardFlow(rows){
+  const now=new Date(),months=[];
+  for(let offset=5;offset>=0;offset--){
+    const date=new Date(now.getFullYear(),now.getMonth()-offset,1);
+    months.push({key:`${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}`,label:date.toLocaleDateString('en-US',{month:'short'}),in:0,out:0});
+  }
+  const byKey=new Map(months.map(m=>[m.key,m]));
+  for(const tx of rows){
+    if(!(Number(tx.price)>0))continue;
+    const month=byKey.get(String(tx.date||'').slice(0,7));
+    if(!month)continue;
+    const direction=flowDirection(tx),amount=Math.max(0,val(tx));
+    if(direction==='in')month.in+=amount;
+    if(direction==='out')month.out+=amount;
+  }
+  const max=Math.max(0,...months.flatMap(m=>[m.in,m.out]));
+  const bars=months.map(m=>{
+    const inHeight=max?Math.max(m.in?3:0,m.in/max*100):0;
+    const outHeight=max?Math.max(m.out?3:0,m.out/max*100):0;
+    return `<div class="flow-month"><div class="flow-bars"><span class="flow-bar inflow" style="height:${inHeight}%" title="Inflow ${money(m.in)}" aria-label="Inflow ${money(m.in)}"></span><span class="flow-bar outflow" style="height:${outHeight}%" title="Outflow ${money(m.out)}" aria-label="Outflow ${money(m.out)}"></span></div><span class="flow-month-label">${m.label}</span></div>`;
+  }).join('');
+  return `<div class="flow-chart" role="img" aria-label="Six-month cash flow chart. Green bars are inflows; red bars are outflows. Only transactions with recorded prices are included.">${bars}</div>`;
+}
+function dashboard(){
+  const filtered=db.transactions.filter(tx=>inRange(tx,dashboardRange));
+  const pricedActivity=filtered.filter(tx=>Number(tx.price)>0).reduce((sum,tx)=>sum+Math.max(0,val(tx)),0);
+  const portfolioHoldings=dashboardHoldings();
+  const missingMarketPrices=portfolioHoldings.filter(item=>!marketPriceFor(item.asset)).length;
+  const marketValue=portfolioHoldings.reduce((sum,item)=>sum+(marketPriceFor(item.asset)?item.qty*marketPriceFor(item.asset).price:0),0);
+  const latestMarketUpdate=portfolioHoldings.map(item=>marketPriceFor(item.asset)?.lastUpdatedAt).filter(Boolean).sort().pop();
+  const hasMarketValue=portfolioHoldings.length>0&&missingMarketPrices<portfolioHoldings.length;
+  const portfolioNote=!portfolioHoldings.length?'No net holdings from recorded activity':missingMarketPrices?`${missingMarketPrices} of ${portfolioHoldings.length} assets need a current price`:`Prices updated ${latestMarketUpdate?new Date(latestMarketUpdate).toLocaleString():'—'}`;
+  const taxResults=calculateTaxResults(db.transactions,db.settings.method);
+  const realizedMetric=!taxResults.supported?'Method unsupported':!taxResults.sales.length?'No disposals':taxResults.completeCount===taxResults.sales.length?money(taxResults.totalGain):taxResults.completeCount?statusBadge(`Partial · ${money(taxResults.totalGain)}`,'warning'):'Incomplete';
+  const realizedNote=!taxResults.supported?'Choose FIFO, LIFO or Average Cost':!taxResults.sales.length?'No Sell transactions recorded':`${taxResults.completeCount} of ${taxResults.sales.length} disposals fully priced and matched`;
+  const holdingRows=portfolioHoldings.length?portfolioHoldings.map(item=>{
+    const price=marketPriceFor(item.asset),value=price?price.price*item.qty:null;
+    const allocation=value!==null&&marketValue>0?`${(value/marketValue*100).toFixed(1)}%`:'—';
+    const sourceLabel=item.sources.join(', ');
+    return `<tr><td><span class="asset-inline"><span class="coin-icon">${esc(item.asset.slice(0,1))}</span><span><b>${esc(item.asset)}</b><small>${esc(sourceLabel||'Tracked activity')}</small></span></span></td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${price?money(price.price):'—'}</td><td>${value===null?'—':money(value)}</td><td>${allocation}</td></tr>`;
+  }).join(''):'<tr><td colspan="5" class="empty-state">Add or import transactions to see estimated asset balances here.</td></tr>';
+  const chartStart=new Date();chartStart.setDate(1);chartStart.setMonth(chartStart.getMonth()-5);
+  const chartStartKey=`${chartStart.getFullYear()}-${String(chartStart.getMonth()+1).padStart(2,'0')}`;
+  const rangeRows=filtered.filter(tx=>String(tx.date||'').slice(0,7)>=chartStartKey);
+  const nowLabel=new Date().toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'});
+  const currencies=['USD','PKR','EUR','GBP','CAD','AUD'];
+  const reviewedCount=filtered.filter(tx=>tx.status==='Reviewed').length;
+  const reconciledCount=filtered.filter(tx=>tx.reconciled===true).length;
+  const postedCount=filtered.filter(tx=>journalStatus(tx).startsWith('Posted')).length;
+  const reviewCount=filtered.length-reviewedCount;
+  const reconciliationPercent=filtered.length?Math.round(reconciledCount/filtered.length*100):0;
+  const rangeOptions=[['30d','Last 30 days'],['90d','Last 90 days'],['ytd','Year to date'],['all','All time']].map(([value,label])=>`<option value="${value}" ${dashboardRange===value?'selected':''}>${label}</option>`).join('');
+  shell('Overview',`
+    <section class="dashboard-toolbar card" id="overview">
+      <div class="dashboard-intro"><span class="section-eyebrow">PORTFOLIO DASHBOARD</span><strong class="portfolio-name">${esc(db.settings.org)}</strong><span class="portfolio-caption">A clear view of your digital asset activity</span></div>
+      <div class="dashboard-controls">
+        <label>Reporting currency<select id="reportingCurrency" aria-label="Reporting currency">${currencies.map(currency=>`<option ${currency===db.settings.currency?'selected':''}>${currency}</option>`).join('')}</select></label>
+        <label>Date range<select id="dashboardRange" aria-label="Dashboard date range">${rangeOptions}</select></label>
+        <div class="as-of"><span>AS OF</span><strong>${nowLabel}</strong></div>
+      </div>
+    </section>
+    <section class="portfolio-hero" aria-label="Portfolio value overview">
+      <div class="portfolio-hero-main"><span class="portfolio-hero-label">ESTIMATED PORTFOLIO VALUE</span><strong class="portfolio-hero-value">${hasMarketValue?money(marketValue):'—'}</strong><span class="portfolio-hero-note">${esc(portfolioNote)}</span></div>
+      <div class="portfolio-hero-side"><div><span>Tracked assets</span><strong>${portfolioHoldings.length}</strong></div><div><span>Priced assets</span><strong>${Math.max(0,portfolioHoldings.length-missingMarketPrices)} / ${portfolioHoldings.length}</strong></div><a href="pricing.html">Review market prices <span aria-hidden="true">→</span></a></div>
+    </section>
+    <div class="grid stats overview-stats">
+      <section class="card metric-card"><span class="metric-label">Realized gain / loss</span><strong class="metric">${realizedMetric}</strong><span class="metric-note">${esc(realizedNote)}</span></section>
+      <section class="card metric-card"><span class="metric-label">Transactions to review</span><strong class="metric">${reviewCount}</strong><span class="metric-note">${filtered.length} in selected period</span></section>
+      <section class="card metric-card"><span class="metric-label">Reconciled activity</span><strong class="metric">${reconciledCount} <span class="metric-denominator">/ ${filtered.length}</span></strong><span class="metric-note">${reconciliationPercent}% of selected activity</span></section>
+      <section class="card metric-card"><span class="metric-label">Posted to ledger</span><strong class="metric">${postedCount} <span class="metric-denominator">/ ${filtered.length}</span></strong><span class="metric-note">${filtered.length-postedCount} pending accounting review</span></section>
+    </div>
+    <section class="card dashboard-card holdings-card portfolio-holdings" id="assets">
+      <div class="section-heading"><div><span class="section-eyebrow">ASSET ALLOCATION</span><h2>Portfolio holdings</h2><p class="small">Estimated net units and current value from recorded activity.</p></div><a class="subtle-link" href="assets.html">View all assets →</a></div>
+      <div class="tablewrap"><table class="dashboard-table"><thead><tr><th>ASSET</th><th>QUANTITY</th><th>UNIT PRICE (${esc(db.settings.currency)})</th><th>EST. VALUE (${esc(db.settings.currency)})</th><th>ALLOCATION</th></tr></thead><tbody>${holdingRows}</tbody></table></div>
+      <p class="chart-footnote">Prices use the latest quote fetched in Pricing. Unpriced assets and incomplete wallet history may make this estimate partial.</p>
+    </section>
+    <section class="card dashboard-card overview-cashflow" id="cashflow"><div class="section-heading"><div><span class="section-eyebrow">CASH FLOW</span><h2>Monthly movement</h2><p class="small">Recorded value in range · ${money(pricedActivity)} priced activity</p></div><div class="chart-legend"><span><i class="legend-dot inflow"></i>Inflow</span><span><i class="legend-dot outflow"></i>Outflow</span></div></div>${dashboardFlow(rangeRows)}<p class="chart-footnote">Only transactions with recorded prices are charted. Movement is not portfolio return.</p></section>
+    <section class="card dashboard-card overview-health">
+        <div class="section-heading"><div><span class="section-eyebrow">RECONCILIATION</span><h2>Activity status</h2><p class="small">Transactions in the selected date range.</p></div><a class="subtle-link" href="transactions.html">Review activity →</a></div>
+        <div class="dashboard-progress" role="progressbar" aria-label="Reconciled transactions" aria-valuemin="0" aria-valuemax="${filtered.length}" aria-valuenow="${reconciledCount}"><span style="width:${reconciliationPercent}%"></span></div>
+        <div class="dashboard-status-row"><span>${reconciledCount} reconciled</span><strong>${reviewCount} need review</strong></div>
+        <div class="dashboard-status-row"><span>${postedCount} posted to ledger</span><strong>${filtered.length-postedCount} pending</strong></div>
+    </section>
+    <p class="data-caveat">Portfolio values are estimates from recorded quantities and the latest available prices. Realized results depend on complete transaction history, classifications, and selected cost-basis method. Review financial and tax reports before relying on them.</p>`);
+  document.getElementById('dashboardRange').onchange=e=>{dashboardRange=e.target.value;render()};
+  document.getElementById('reportingCurrency').onchange=e=>{db.settings.currency=e.target.value;save();render()};
+}
+function transactions(){
+  const countFor=tab=>{
+    if(tab==='review')return db.transactions.filter(t=>t.status==='Needs review').length;
+    if(tab==='priced')return db.transactions.filter(t=>Number(t.price)>0).length;
+    if(tab==='unpriced')return db.transactions.filter(t=>!(Number(t.price)>0)).length;
+    return db.transactions.length;
+  };
+  const tabs=[
+    ['all','All transactions'],
+    ['review','Needs review'],
+    ['priced','Priced'],
+    ['unpriced','Unpriced']
+  ];
+  const filteredByTab=()=>{
+    if(transactionTab==='review')return db.transactions.filter(t=>t.status==='Needs review');
+    if(transactionTab==='priced')return db.transactions.filter(t=>Number(t.price)>0);
+    if(transactionTab==='unpriced')return db.transactions.filter(t=>!(Number(t.price)>0));
+    return db.transactions;
+  };
+  const assetOptions=[...new Set(db.transactions.map(tx=>String(tx.asset||'').trim().toUpperCase()).filter(Boolean))].sort();
+  const typeOptions=[...new Set(db.transactions.map(tx=>String(tx.type||'').trim()).filter(Boolean))].sort();
+  const categoryOptions=[...new Set(db.transactions.map(transactionCategory))].sort();
+  const sorted=[...filteredByTab()].sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+  shell('Transactions',`<section class="card"><div class="head"><div><h2>Transaction register</h2><div class="small">Add, review, categorize, and manually reconcile records against your records.</div></div><div class="row"><button class="btn" onclick="add()">+ Add</button></div></div>
+  <nav class="transaction-tabs" aria-label="Transaction sections">${tabs.map(([tab,label])=>`<button type="button" class="${transactionTab===tab?'active':''}" onclick="setTransactionTab('${tab}')">${esc(label)} <span>${countFor(tab)}</span></button>`).join('')}</nav>
+  <div class="filter-grid"><label>Search<input id="transactionSearch" placeholder="Asset, type, date"></label><label>Asset<select id="transactionAsset"><option value="">All assets</option>${assetOptions.map(asset=>`<option value="${esc(asset)}">${esc(asset)}</option>`).join('')}</select></label><label>Type<select id="transactionType"><option value="">All types</option>${typeOptions.map(type=>`<option value="${esc(type)}">${esc(type)}</option>`).join('')}</select></label><label>Category<select id="transactionCategoryFilter"><option value="">All categories</option>${categoryOptions.map(category=>`<option value="${esc(category)}">${esc(category)}</option>`).join('')}</select></label><label>Review status<select id="transactionStatus"><option value="">All statuses</option><option>Needs review</option><option>Reviewed</option></select></label><label>Reconciliation<select id="transactionReconciliation"><option value="">All</option><option value="yes">Reconciled</option><option value="no">Not reconciled</option></select></label><label>From date<input id="transactionFrom" type="date"></label><label>To date<input id="transactionTo" type="date"></label></div>
+  <p id="transactionSummary" class="small" aria-live="polite"></p><div id="table">${table(sorted)}</div></section>`);
+  const updateTable=()=>{
+    const query=document.getElementById('transactionSearch').value.trim().toLowerCase();
+    const asset=document.getElementById('transactionAsset').value;
+    const type=document.getElementById('transactionType').value;
+    const category=document.getElementById('transactionCategoryFilter').value;
+    const status=document.getElementById('transactionStatus').value;
+    const reconciliation=document.getElementById('transactionReconciliation').value;
+    const from=document.getElementById('transactionFrom').value;
+    const to=document.getElementById('transactionTo').value;
+    const results=filteredByTab().filter(tx=>{
+      const haystack=[tx.asset,tx.type,transactionCategory(tx),tx.date,tx.wallet,tx.source].join(' ').toLowerCase();
+      return (!query||haystack.includes(query))&&
+        (!asset||String(tx.asset||'').toUpperCase()===asset)&&
+        (!type||tx.type===type)&&
+        (!category||transactionCategory(tx)===category)&&
+        (!status||tx.status===status)&&
+        (!reconciliation||(reconciliation==='yes'?tx.reconciled===true:tx.reconciled!==true))&&
+        (!from||String(tx.date||'')>=from)&&
+        (!to||String(tx.date||'')<=to);
+    }).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+    document.getElementById('table').innerHTML=table(results);
+    document.getElementById('transactionSummary').textContent=`Showing ${results.length} of ${filteredByTab().length} transactions in this section.`;
+  };
+  ['transactionSearch','transactionAsset','transactionType','transactionCategoryFilter','transactionStatus','transactionReconciliation','transactionFrom','transactionTo'].forEach(id=>{
+    document.getElementById(id).addEventListener('input',updateTable);
+    document.getElementById(id).addEventListener('change',updateTable);
+  });
+  updateTable();
+}
+function setTransactionTab(tab){
+  if(!['all','review','priced','unpriced'].includes(tab))return;
+  transactionTab=tab;
+  render();
+}
+
+function parseCSV(text){
+  const rows=[];let row=[],cell='',quoted=false;
+  for(let i=0;i<text.length;i++){const c=text[i],n=text[i+1];
+    if(c==='"'&&quoted&&n==='"'){cell+='"';i++}
+    else if(c==='"'){quoted=!quoted}
+    else if(c===','&&!quoted){row.push(cell);cell=''}
+    else if((c==='\n'||c==='\r')&&!quoted){if(c==='\r'&&n==='\n')i++;row.push(cell);if(row.some(x=>x.trim()))rows.push(row);row=[];cell=''}
+    else cell+=c;
+  }
+  row.push(cell);if(row.some(x=>x.trim()))rows.push(row);
+  if(rows.length<2)throw Error('The CSV appears to be empty.');
+  const headers=rows.shift().map(h=>h.trim().toLowerCase().replace(/[^a-z0-9]/g,''));
+  return rows.map(r=>Object.fromEntries(headers.map((h,i)=>[h,(r[i]||'').trim()])));
+}
+function pick(o,names){for(const n of names){if(o[n]!==undefined&&o[n]!=='')return o[n]}return ''}
+function dateFromAny(v){if(!v)return new Date().toISOString().slice(0,10);if(/^\d{10,13}$/.test(v)){let x=Number(v);if(v.length===13)x=Math.floor(x/1000);return new Date(x*1000).toISOString().slice(0,10)}let d=new Date(v);return isNaN(d)?String(v).slice(0,10):d.toISOString().slice(0,10)}
+function importFingerprint(tx){
+  const hash=String(tx.txHash||'').trim().toLowerCase();
+  const source=String(tx.source||'import').toLowerCase();
+  const asset=String(tx.asset||'').trim().toUpperCase();
+  const event=tx.logIndex??tx.traceId??tx.eventIndex??'';
+  if(hash)return `${source}:${hash}:${event}:${asset}`;
+  // Hashless CSV rows must not all collapse into one duplicate.
+  return `${source}:nohash:${tx.date||''}:${asset}:${tx.type||''}:${tx.qty??''}:${tx.from||''}:${tx.to||''}:${tx.notes||''}`;
+}
+function addImported(tx){
+  const key=tx.sourceKey||importFingerprint(tx);
+  if(db.transactions.some(t=>String(t.sourceKey||'')===key))return false;
+  db.transactions.push({...tx,category:tx.category||defaultCategory(tx.type),reconciled:false,id:Date.now()+Math.floor(Math.random()*100000),sourceKey:key,status:'Needs review'});
+  return true;
+}
+const defaultCoinGeckoIds={BTC:'bitcoin',ETH:'ethereum',SOL:'solana',BNB:'binancecoin',USDT:'tether',USDC:'usd-coin',XRP:'ripple',ADA:'cardano',DOGE:'dogecoin',LTC:'litecoin',AVAX:'avalanche-2',DOT:'polkadot',TRX:'tron',LINK:'chainlink'};
+function priceQuote(currency){
+  const quote=String(currency||'').toLowerCase();
+  return ['usd','pkr','eur','gbp','cad','aud'].includes(quote)?quote:'';
+}
+function coinGeckoIdFor(asset){
+  const ticker=String(asset||'').trim().toUpperCase();
+  const custom=db.settings.coingeckoIds||{};
+  const id=custom[ticker]||defaultCoinGeckoIds[ticker]||'';
+  if(!/^[a-z0-9-]+$/i.test(id))throw Error(`No CoinGecko ID configured for ${ticker}. Add TICKER=coin-id in Pricing.`);
+  return String(id).toLowerCase();
+}
+async function coinGeckoJson(path,params,apiKey=''){
+  const url=new URL(`https://api.coingecko.com/api/v3/${path}`);
+  Object.entries(params||{}).forEach(([key,value])=>url.searchParams.set(key,String(value)));
+  const response=await fetch(url.toString(),{headers:apiKey?{'x-cg-demo-api-key':apiKey}:{}});
+  const data=await response.json();
+  if(!response.ok){
+    const detail=data.status?.error_message||(typeof data.error==='string'?data.error:data.error?.message)||`HTTP ${response.status}`;
+    if(response.status===401)throw Error(`CoinGecko rejected the request. Enter a valid Demo API key for historical pricing. ${detail}`);
+    throw Error(`CoinGecko request failed: ${detail}`);
+  }
+  return data;
+}
+async function coinGeckoDailyPrice(asset,date,quote,apiKey){
+  const id=coinGeckoIdFor(asset);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||''))||!Number.isFinite(Date.parse(`${date}T00:00:00Z`)))throw Error('Invalid transaction date');
+  if(Date.parse(`${date}T00:00:00Z`)>Date.now())throw Error('Cannot fetch a historical price for a future date');
+  const data=await coinGeckoJson(`coins/${encodeURIComponent(id)}/history`,{date,localization:'false'},apiKey);
+  const price=Number(data.market_data?.current_price?.[quote]);
+  if(!Number.isFinite(price)||price<=0)throw Error('No historical price available for that asset, date, and currency');
+  return price;
+}
+async function coinGeckoCurrentPrices(assets,quote,apiKey){
+  const ids=[...new Set(assets.map(asset=>coinGeckoIdFor(asset)))];
+  if(!ids.length)return{};
+  const data=await coinGeckoJson('simple/price',{ids:ids.join(','),vs_currencies:quote,include_last_updated_at:'true'},apiKey);
+  return data;
+}
+function saveCoinGeckoMappings(){
+  const input=document.getElementById('coinGeckoMappings'),status=document.getElementById('coinGeckoMappingStatus');
+  const mappings={};
+  try{
+    for(const entry of input.value.split(/[,\n;]/).map(value=>value.trim()).filter(Boolean)){
+      const match=entry.match(/^([A-Z0-9._-]+)\s*=\s*([a-z0-9-]+)$/i);
+      if(!match)throw Error(`Invalid mapping "${entry}". Use TICKER=coin-id.`);
+      mappings[match[1].toUpperCase()]=match[2].toLowerCase();
+    }
+    db.settings.coingeckoIds=mappings;save();
+    status.textContent=`Saved ${Object.keys(mappings).length} custom CoinGecko mapping${Object.keys(mappings).length===1?'':'s'}.`;
+  }catch(error){status.textContent=error.message}
+}
+async function fetchLivePrices(){
+  const status=document.getElementById('livePriceStatus');
+  const keyInput=document.getElementById('coinGeckoApiKey'),apiKey=keyInput?.value.trim()||'';
+  const holdings=dashboardHoldings().filter(item=>Math.abs(item.qty)>1e-10);
+  if(!holdings.length){status.textContent='No estimated holdings to price.';if(keyInput)keyInput.value='';return}
+  const quote=priceQuote(db.settings.currency);
+  if(!quote){status.textContent=`CoinGecko does not support ${db.settings.currency} as a quote currency.`;if(keyInput)keyInput.value='';return}
+  const failures=[],assets=[];
+  for(const item of holdings){
+    try{coinGeckoIdFor(item.asset);assets.push(item.asset)}
+    catch(error){failures.push(`${item.asset}: ${error.message}`)}
+  }
+  let updated=0;
+  try{
+    if(assets.length){
+      const data=await coinGeckoCurrentPrices(assets,quote,apiKey),asOf=new Date().toISOString();
+      db.marketPrices=db.marketPrices||{};
+      for(const asset of assets){
+        const id=coinGeckoIdFor(asset),record=data[id],price=Number(record?.[quote]);
+        if(!Number.isFinite(price)||price<=0){failures.push(`${asset}: CoinGecko returned no ${quote.toUpperCase()} price`);continue}
+        db.marketPrices[asset]={coinId:id,price,currency:db.settings.currency,asOf,lastUpdatedAt:record.last_updated_at?new Date(record.last_updated_at*1000).toISOString():asOf};
+        updated++;
+      }
+      if(updated)save();
+    }
+    const failedText=failures.length?` Unmatched or failed: ${failures.slice(0,4).join('; ')}${failures.length>4?`; and ${failures.length-4} more`:''}.`:'';
+    const message=`Updated ${updated} CoinGecko live price${updated===1?'':'s'} in ${db.settings.currency}.${failedText}`;
+    render();document.getElementById('livePriceStatus').textContent=message;
+  }catch(error){status.textContent=error.message}
+  finally{if(keyInput)keyInput.value=''}
+}
+async function fetchMissingPrices(){
+  const status=document.getElementById('priceStatus');
+  const keyInput=document.getElementById('coinGeckoApiKey'),apiKey=keyInput?.value.trim()||'';
+  const quote=priceQuote(db.settings.currency);
+  if(!quote){
+    status.textContent=`CoinGecko does not support ${db.settings.currency} quotes. Choose USD, PKR, EUR, GBP, CAD or AUD in Settings.`;
+    if(keyInput)keyInput.value='';
+    return;
+  }
+  const missing=db.transactions.filter(t=>!(Number(t.price)>0));
+  if(!missing.length){status.textContent='No transactions with missing prices.';if(keyInput)keyInput.value='';return}
+  const groups=new Map();
+  for(const tx of missing){
+    const key=`${tx.asset.toUpperCase()}|${tx.date}`;
+    if(!groups.has(key))groups.set(key,{asset:tx.asset,date:tx.date});
+  }
+  const prices=new Map(),failures=[];
+  let completed=0;
+  for(const [key,group] of groups){
+    status.textContent=`Fetching historical prices ${completed+1}/${groups.size}…`;
+    try{prices.set(key,await coinGeckoDailyPrice(group.asset,group.date,quote,apiKey))}
+    catch(e){failures.push(`${group.asset} (${group.date}): ${e.message}`)}
+    completed++;
+    if(completed<groups.size)await new Promise(resolve=>setTimeout(resolve,1200));
+  }
+  let updated=0;const newlyPriced=[];
+  for(const tx of missing){
+    const key=`${tx.asset.toUpperCase()}|${tx.date}`;
+    if(prices.has(key)){
+      tx.price=prices.get(key);
+      tx.priceSource=`CoinGecko historical snapshot (${quote.toUpperCase()}, 00:00 UTC)`;
+      tx.priceCurrency=db.settings.currency;
+      newlyPriced.push(tx);
+      updated++;
+    }
+  }
+  postPendingTransactions(newlyPriced);
+  if(updated)save();
+  const failedText=failures.length?` Could not price ${failures.slice(0,4).join('; ')}${failures.length>4?`; and ${failures.length-4} more`:''}.`:'';
+  const message=`Priced ${updated} transaction${updated===1?'':'s'} in ${db.settings.currency}.${failedText}`;
+  render();
+  document.getElementById('priceStatus').textContent=message;
+  if(keyInput)keyInput.value='';
+}
+async function importEtherscanCSV(){
+  const file=document.getElementById('etherscanCsv')?.files?.[0];if(!file){alert('Choose an Etherscan CSV file first.');return}
+  try{
+    const records=parseCSV(await file.text());let added=0,skipped=0;const start=db.transactions.length;
+    const network=evmNetworks.find(item=>String(item.chainId)===document.getElementById('evmNetwork').value)||evmNetworks[0];
+    for(const r of records){
+      const hash=pick(r,['txnhash','transactionhash','hash','txhash']);
+      const symbol=pick(r,['tokensymbol','tokenname','asset','symbol'])||'ETH';
+      const rawValue=pick(r,['tokenvalue','value','amount','quantity']);
+      // Etherscan CSV exports generally present human-readable token quantities;
+      // unlike API JSON, do not assume CSV values are raw base units.
+      const qty=Number(rawValue);
+      const feeRaw=pick(r,['txnfee','transactionfee','fee','gasfee']);
+      const fee=Number(feeRaw)||0;
+      const from=pick(r,['from','fromaddress']).toLowerCase(),to=pick(r,['to','toaddress']).toLowerCase();
+      const wallet=(document.getElementById('walletAddress')?.value||'').toLowerCase();
+      const type=wallet&&from===wallet?'Withdrawal':wallet&&to===wallet?'Deposit':'Transfer';
+      const dt=pick(r,['datetime','timestamp','date','blocktime']);
+      if(!Number.isFinite(qty)||qty===0)continue;
+      const logIndex=pick(r,['logindex','index']);
+      const source=`etherscan-csv-${network.id}`;
+      const ok=addImported({date:dateFromAny(dt),asset:symbol.toUpperCase(),type,qty:Math.abs(qty),price:0,fee,feeAsset:fee>0?network.nativeAsset:undefined,notes:`Imported from Etherscan CSV (${network.name})`,txHash:hash,source,logIndex,from,to,wallet:wallet||undefined,network:network.name,chainId:network.chainId,accountId:wallet?`${network.id}:${wallet}`:undefined,sourceKey:hash?`${source}:${hash.toLowerCase()}:${logIndex||'row'}:${symbol.toUpperCase()}`:undefined});
+      if(ok)added++;else skipped++;
+    }
+    postPendingTransactions(db.transactions.slice(start));save();render();alert(`CSV import complete. Added ${added}; skipped duplicates ${skipped}. Imported values need review.`);
+  }catch(e){alert('CSV import failed: '+e.message)}
+}
+function csvNumber(value){
+  const raw=String(value??'').trim().replace(/^\((.*)\)$/,'-$1').replace(/[,$\s]/g,'');
+  const match=raw.match(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i);
+  const number=match?Number(match[0]):NaN;
+  return Number.isFinite(number)?number:NaN;
+}
+function exchangeType(value,amount=0){
+  const type=String(value||'').trim().toLowerCase();
+  if(/\b(buy|purchase)\b/.test(type))return'Buy';
+  if(/\b(sell|sale)\b/.test(type))return'Sell';
+  if(/\b(reward|staking|airdrop|mining|interest|earn)\b/.test(type))return'Reward';
+  if(/\b(deposit|receive|received)\b/.test(type))return'Deposit';
+  if(/\b(withdraw|send|sent)\b/.test(type))return'Withdrawal';
+  if(/\b(convert|conversion|transfer|trade|swap)\b/.test(type))return'Transfer';
+  return amount<0?'Withdrawal':'Deposit';
+}
+function krakenAsset(value){
+  const asset=String(value||'').trim().toUpperCase();
+  const aliases={XXBT:'BTC',XBT:'BTC',XETH:'ETH',XXDG:'DOGE',XDG:'DOGE',XXRP:'XRP',XXLM:'XLM',XLTC:'LTC',ZUSD:'USD',ZEUR:'EUR',ZGBP:'GBP',ZCAD:'CAD',ZAUD:'AUD'};
+  return aliases[asset]||asset;
+}
+function binanceMarket(value){
+  const market=String(value||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  const quotes=['FDUSD','USDT','USDC','BUSD','TUSD','USDP','USD','EUR','GBP','AUD','BTC','ETH','BNB','BRL','TRY'];
+  const quote=quotes.find(item=>market.endsWith(item));
+  if(!quote||market.length<=quote.length)return null;
+  return{asset:market.slice(0,-quote.length),quote};
+}
+function mapExchangeCSVRow(provider,row,index){
+  const dateValue=pick(row,['timestamp','utctime','dateutc','time','date','createdat']);
+  const parsedDate=dateValue?dateFromAny(dateValue):'';
+  const validDate=/^\d{4}-\d{2}-\d{2}$/.test(parsedDate)&&!Number.isNaN(new Date(`${parsedDate}T00:00:00Z`).getTime());
+  const assetValue=pick(row,['asset','coin','currency','symbol']);
+  const qtyValue=pick(row,['quantitytransacted','quantity','amount','change','vol']);
+  const priceValue=pick(row,['spotpriceattransaction','unitprice','price','rate']);
+  const feeValue=pick(row,['fees','fee','commission','feesandorspread','feesandspread','transactionfee']);
+  const transactionId=pick(row,['transactionid','tradeid','txid','txhash','id','refid']);
+  const rawType=provider==='kraken'&&String(pick(row,['type'])).toLowerCase()==='trade'
+    ?pick(row,['subtype','type'])
+    :pick(row,['transactiontype','operation','type','subtype']);
+  const note=pick(row,['notes','remark','description','details','misc']);
+  const out=[];
+  if(provider==='coinbase'){
+    const asset=String(assetValue||'').trim().toUpperCase(),qty=csvNumber(qtyValue),type=exchangeType(rawType,qty);
+    if(!validDate||!asset||!Number.isFinite(qty)||qty===0)return[];
+    let price=csvNumber(priceValue);
+    const subtotal=csvNumber(pick(row,['subtotal','total']));
+    if((!Number.isFinite(price)||price<=0)&&Number.isFinite(subtotal)&&qty!==0)price=Math.abs(subtotal/qty);
+    const currency=String(pick(row,['currency','subtotalcurrency','pricecurrency'])||'USD').toUpperCase();
+    const fee=csvNumber(feeValue),conversion=/convert/i.test(rawType);
+    out.push({date:parsedDate,asset,type,qty:Math.abs(qty),price:Number.isFinite(price)&&price>0?price:0,priceCurrency:currency,fee:Number.isFinite(fee)?Math.abs(fee):0,feeCurrency:currency,priceSource:'Coinbase CSV',notes:`Coinbase ${rawType||type}${conversion?'; possible taxable conversion needs both legs':''}${note?`; ${note}`:''}`,txHash:transactionId,source:'exchange-coinbase',wallet:'Coinbase',accountId:'exchange:coinbase'});
+  }else if(provider==='binance'&&(row.utctime!==undefined||row.operation!==undefined)){
+    const asset=String(pick(row,['coin','asset','currency'])).trim().toUpperCase(),qty=csvNumber(pick(row,['change','amount','quantity']));
+    if(!validDate||!asset||!Number.isFinite(qty)||qty===0)return[];
+    const type=exchangeType(rawType,qty);
+    out.push({date:parsedDate,asset,type,qty:Math.abs(qty),price:0,priceCurrency:'USD',priceSource:'Binance account CSV',fee:0,notes:`Binance ${rawType||type}${note?`; ${note}`:''}`,txHash:transactionId,source:'exchange-binance',wallet:'Binance',accountId:'exchange:binance'});
+  }else if(provider==='binance'){
+    const market=binanceMarket(pick(row,['market','pair']));
+    const side=pick(row,['type','side']),asset=String(assetValue||market?.asset||'').trim().toUpperCase();
+    const qty=csvNumber(pick(row,['executed','executedqty','amount','quantity'])),price=csvNumber(priceValue);
+    if(!validDate||!asset||!Number.isFinite(qty)||qty===0)return[];
+    const quote=market?.quote||String(pick(row,['quoteasset','currency'])||'USDT').toUpperCase();
+    const quoteCurrency=['USDT','USDC','BUSD','FDUSD','TUSD'].includes(quote)?'USD':quote;
+    const priceCurrency=quoteCurrency===db.settings.currency?db.settings.currency:'USD';
+    const usablePrice=quoteCurrency===db.settings.currency||(['USDT','USDC','BUSD','FDUSD','TUSD'].includes(quote)&&db.settings.currency==='USD');
+    const fee=csvNumber(feeValue),feeAsset=String(pick(row,['feecoin','feeasset'])).toUpperCase();
+    const fiatFee=['USD','EUR','GBP','AUD','CAD','PKR','USDT','USDC','BUSD','FDUSD','TUSD'].includes(feeAsset);
+    out.push({date:parsedDate,asset,type:exchangeType(side,qty),qty:Math.abs(qty),price:usablePrice&&Number.isFinite(price)&&price>0?price:0,priceCurrency,priceSource:'Binance trade CSV',fee:Number.isFinite(fee)?Math.abs(fee):0,feeAsset:feeAsset&&!fiatFee?feeAsset:undefined,feeCurrency:fiatFee?(feeAsset.startsWith('USD')||['USDT','USDC','BUSD','FDUSD','TUSD'].includes(feeAsset)?'USD':feeAsset):undefined,notes:`Binance ${side||'trade'} CSV${!usablePrice?'; quote currency requires conversion before using price':''}${note?`; ${note}`:''}`,txHash:transactionId,source:'exchange-binance',wallet:'Binance',accountId:'exchange:binance'});
+  }else if(provider==='kraken'){
+    const asset=krakenAsset(assetValue),qty=csvNumber(qtyValue),typeText=String(rawType||'').toLowerCase();
+    if(!validDate||!asset||['USD','EUR','GBP','AUD','CAD','PKR'].includes(asset)||!Number.isFinite(qty)||qty===0)return[];
+    const type=exchangeType(typeText,qty),fee=csvNumber(feeValue),price=csvNumber(priceValue);
+    out.push({date:parsedDate,asset,type,qty:Math.abs(qty),price:Number.isFinite(price)&&price>0?Math.abs(price):0,priceCurrency:String(pick(row,['quote','currency'])||'USD').toUpperCase(),priceSource:'Kraken ledger CSV',fee:Number.isFinite(fee)?Math.abs(fee):0,feeAsset:Number.isFinite(fee)&&fee!==0?asset:undefined,notes:`Kraken ${typeText||type}; review paired trade legs${note?`; ${note}`:''}`,txHash:transactionId,source:'exchange-kraken',wallet:'Kraken',accountId:'exchange:kraken'});
+  }else{
+    const asset=String(assetValue||'').trim().toUpperCase(),qty=csvNumber(qtyValue),price=csvNumber(priceValue),fee=csvNumber(feeValue);
+    if(!validDate||!asset||!Number.isFinite(qty)||qty===0)return[];
+    const currency=String(pick(row,['currency','pricecurrency','quotecurrency'])||db.settings.currency).toUpperCase(),feeAsset=String(pick(row,['feeasset','feecurrency'])).toUpperCase();
+    const type=exchangeType(rawType,qty);
+    const usablePrice=currency===db.settings.currency;
+    out.push({date:parsedDate,asset,type,qty:Math.abs(qty),price:usablePrice&&Number.isFinite(price)&&price>0?price:0,priceCurrency:db.settings.currency,priceSource:`${provider} CSV`,fee:Number.isFinite(fee)?Math.abs(fee):0,feeAsset:feeAsset&&!['USD','EUR','GBP','AUD','CAD','PKR'].includes(feeAsset)?feeAsset:undefined,feeCurrency:feeAsset&&['USD','EUR','GBP','AUD','CAD','PKR'].includes(feeAsset)?feeAsset:currency,notes:`Imported ${provider} CSV${!usablePrice?'; quote currency requires conversion before using price':''}${note?`; ${note}`:''}`,txHash:transactionId,source:`exchange-${provider}`,wallet:provider,accountId:`exchange:${provider}`});
+  }
+  return out.map(tx=>({...tx,sourceKey:tx.txHash?`${tx.source}:${String(tx.txHash).toLowerCase()}:${tx.asset}`:`${tx.source}:row:${index}:${tx.date}:${tx.asset}:${tx.qty}`}));
+}
+async function importExchangeCSV(){
+  const file=document.getElementById('exchangeCsv')?.files?.[0],provider=document.getElementById('exchangeProvider')?.value;
+  const status=document.getElementById('exchangeImportStatus');
+  if(!file){status.textContent='Choose an exchange CSV file first.';return}
+  try{
+    const records=parseCSV(await file.text()),transactions=[];
+    let invalid=0;
+    records.forEach((row,index)=>{
+      const mapped=mapExchangeCSVRow(provider,row,index);
+      if(mapped.length)transactions.push(...mapped);else invalid++;
+    });
+    if(!transactions.length)throw Error('No supported transaction rows were found. Check the selected exchange and CSV headers.');
+    const start=db.transactions.length;let added=0,duplicates=0;
+    for(const tx of transactions){if(addImported(tx))added++;else duplicates++}
+    postPendingTransactions(db.transactions.slice(start));save();render();
+    const nextStatus=document.getElementById('exchangeImportStatus');
+    if(nextStatus)nextStatus.textContent=`${provider} import complete: ${added} added, ${duplicates} duplicates skipped${invalid?`, ${invalid} unsupported rows ignored`:''}. Review trade conversions and missing prices.`;
+  }catch(error){status.textContent=`Exchange CSV import failed: ${error.message}`}
+}
+const evmNetworks=[
+  {id:'ethereum',name:'Ethereum mainnet',chainId:1,nativeAsset:'ETH'},
+  {id:'base',name:'Base',chainId:8453,nativeAsset:'ETH'},
+  {id:'arbitrum',name:'Arbitrum One',chainId:42161,nativeAsset:'ETH'},
+  {id:'optimism',name:'Optimism',chainId:10,nativeAsset:'ETH'},
+  {id:'polygon',name:'Polygon PoS',chainId:137,nativeAsset:'POL'},
+  {id:'bnb',name:'BNB Smart Chain',chainId:56,nativeAsset:'BNB'},
+  {id:'avalanche',name:'Avalanche C-Chain',chainId:43114,nativeAsset:'AVAX'}
+];
+async function etherscanCall(action,address,key,chainId,pageNo=1,offset=1000){
+  const url=new URL('https://api.etherscan.io/v2/api');
+  Object.entries({chainid:String(chainId),module:'account',action,address,startblock:'0',endblock:'99999999',page:String(pageNo),offset:String(offset),sort:'asc',apikey:key}).forEach(([k,v])=>url.searchParams.set(k,v));
+  const response=await fetch(url.toString());
+  if(!response.ok)throw Error(`Etherscan HTTP ${response.status}`);
+  const data=await response.json();
+  if(Array.isArray(data.result))return data.result;
+  const message=String(data.result||data.message||'').toLowerCase();
+  if(message.includes('no transactions')||message.includes('no records')||message.includes('no data'))return [];
+  if(data.status!=='1')throw Error(data.result||data.message||'Etherscan returned an error');
+  return [];
+}
+async function etherscanAllPages(action,address,key,status,chainId){
+  const pageSize=1000,maxPages=100;
+  const collected=[];
+  for(let pageNo=1;pageNo<=maxPages;pageNo++){
+    status.textContent=`Fetching ${action}: page ${pageNo}…`;
+    const batch=await etherscanCall(action,address,key,chainId,pageNo,pageSize);
+    collected.push(...batch);
+    if(batch.length<pageSize)return collected;
+    // Stay below common free-tier request limits.
+    await new Promise(resolve=>setTimeout(resolve,250));
+  }
+  throw Error(`${action} exceeded the safety limit of ${maxPages} pages. Narrow the import by date or use an Etherscan CSV export.`);
+}
+function ethNumber(wei){return Number(wei)/1e18}
+async function syncEtherscan(){
+  const address=document.getElementById('walletAddress').value.trim();
+  const key=document.getElementById('etherscanKey').value.trim();
+  const status=document.getElementById('syncStatus');
+  const network=evmNetworks.find(item=>String(item.chainId)===document.getElementById('evmNetwork').value);
+  if(!network){alert('Choose a supported EVM network.');return}
+  if(!/^0x[a-fA-F0-9]{40}$/.test(address)){alert('Enter a valid public EVM address (0x followed by 40 hexadecimal characters).');return}
+  if(!key){alert('Enter your Etherscan API key.');return}
+  status.textContent=`Connecting to Etherscan (${network.name})…`;
+  try{
+    const all=[];
+    for(const action of ['txlist','txlistinternal','tokentx']){
+      const rows=await etherscanAllPages(action,address,key,status,network.chainId);
+      all.push(...rows.map(x=>({...x,_kind:action})));
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+    // Fetch all three datasets before writing anything: a failed page cannot leave a
+    // misleading partial sync in the local transaction register.
+    let added=0,skipped=0,invalid=0;
+    const start=db.transactions.length;
+    const wallet=address.toLowerCase();
+    for(const x of all){
+      const isToken=x._kind==='tokentx';
+      const isInternal=x._kind==='txlistinternal';
+      const decimals=isToken?Number(x.tokenDecimal):18;
+      if(!Number.isInteger(decimals)||decimals<0||decimals>255){invalid++;continue}
+      const rawValue=String(x.value??'0');
+      let qty;
+      try{
+        if(!/^\d+$/.test(rawValue))throw Error('Invalid base-unit value');
+        qty=Number(rawValue)/Math.pow(10,decimals);
+      }catch{invalid++;continue}
+      if(!Number.isFinite(qty)||qty<0){invalid++;continue}
+      const from=String(x.from||'').toLowerCase();
+      const to=String(x.to||'').toLowerCase();
+      const outgoing=from===wallet,incoming=to===wallet;
+      const type=outgoing&&incoming?'Transfer':outgoing?'Withdrawal':incoming?'Deposit':'Transfer';
+      const feeWei=(!isToken&&!isInternal&&outgoing)
+        ? (BigInt(String(x.gasUsed||'0'))*BigInt(String(x.gasPrice||'0'))).toString()
+        : '0';
+      const fee=ethNumber(feeWei);
+      const symbol=isToken?String(x.tokenSymbol||'TOKEN'):network.nativeAsset;
+      const txHash=String(x.hash||'').toLowerCase();
+      const kind=isToken?'erc20':isInternal?'internal':'native';
+      const source=`etherscan-${network.id}-${kind}`;
+      const eventIndex=x.logIndex??x.traceId??'0';
+      const sourceKey=`${source}:${txHash}:${eventIndex}:${symbol.toUpperCase()}`;
+      if(qty===0){
+        if(!isToken&&!isInternal&&outgoing&&fee>0){
+          const ok=addImported({date:dateFromAny(x.timeStamp),asset:network.nativeAsset,type:'Fee',qty:fee,price:0,priceCurrency:db.settings.currency,fee,feeAsset:network.nativeAsset,feeRawWei:feeWei,notes:`Etherscan ${network.name} network fee for zero-value outgoing transaction`,txHash,source,sourceKey:`${source}:${txHash}:network-fee:${network.nativeAsset}`,from,to,chainId:network.chainId,network:network.name,wallet:address,accountId:`${network.id}:${address.toLowerCase()}`});
+          if(ok)added++;else skipped++;
+        }
+        continue;
+      }
+      const ok=addImported({
+        date:dateFromAny(x.timeStamp),asset:symbol.toUpperCase(),type,qty,price:0,
+        fee,feeAsset:fee>0?network.nativeAsset:undefined,feeRawWei:feeWei,
+        notes:`Etherscan ${network.name} ${x._kind}; ${from.slice(0,10)} → ${to.slice(0,10)}`,
+        txHash,source,sourceKey,logIndex:x.logIndex,traceId:x.traceId,
+        blockNumber:x.blockNumber,from,to,rawValue,tokenDecimals:decimals,
+        chainId:network.chainId,network:network.name,wallet:address,accountId:`${network.id}:${address.toLowerCase()}`,
+        confirmations:Number(x.confirmations||0)
+      });
+      if(ok)added++;else skipped++;
+    }
+    postPendingTransactions(db.transactions.slice(start));save();
+    const message=`${network.name} sync complete: ${added} added, ${skipped} duplicates skipped${invalid?`, ${invalid} invalid rows ignored`:''}.`;
+    render();
+    const nextStatus=document.getElementById('syncStatus');
+    if(nextStatus)nextStatus.textContent=message;
+  }catch(e){
+    status.textContent='Sync failed — no new rows were saved.';
+    alert('Etherscan sync failed: '+e.message+'\\n\\nThe importer fetched all pages before saving, so a failed request did not write a partial batch. Existing transactions were not deleted.');
+  }finally{
+    const k=document.getElementById('etherscanKey');
+    if(k)k.value='';
+  }
+}
+async function syncBitcoinAddress(){
+  const address=document.getElementById('bitcoinAddress').value.trim(),status=document.getElementById('bitcoinSyncStatus');
+  if(!/^(bc1[ac-hj-np-z02-9]{11,71}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/i.test(address)){status.textContent='Enter a valid public Bitcoin mainnet address.';return}
+  const normalized=address.toLowerCase(),transactions=[];let cursor='',pages=0;
+  try{
+    for(;pages<40;pages++){
+      status.textContent=`Fetching Bitcoin history: page ${pages+1}…`;
+      const url=`https://mempool.space/api/address/${encodeURIComponent(address)}/txs${cursor?`/chain/${encodeURIComponent(cursor)}`:''}`;
+      const response=await fetch(url);
+      if(!response.ok)throw Error(`mempool.space HTTP ${response.status}`);
+      const batch=await response.json();
+      if(!Array.isArray(batch))throw Error('Bitcoin history response was not a transaction list.');
+      transactions.push(...batch);
+      if(batch.length<25)break;
+      cursor=batch[batch.length-1]?.txid;
+      if(!cursor)throw Error('Bitcoin history did not return a pagination cursor.');
+      await new Promise(resolve=>setTimeout(resolve,150));
+    }
+    if(pages===40&&transactions.length)throw Error('History exceeded the 1,000-transaction import limit; no rows were saved.');
+    const mapped=[];
+    for(const tx of transactions){
+      let received=0,spent=0;
+      for(const output of tx.vout||[])if(String(output.scriptpubkey_address||'').toLowerCase()===normalized)received+=Number(output.value)||0;
+      for(const input of tx.vin||[])if(String(input.prevout?.scriptpubkey_address||'').toLowerCase()===normalized)spent+=Number(input.prevout?.value)||0;
+      const net=received-spent;
+      if(!Number.isFinite(net)||net===0)continue;
+      const outgoing=spent>0,fee=outgoing?(Number(tx.fee)||0)/1e8:0;
+      const date=tx.status?.block_time?new Date(Number(tx.status.block_time)*1000).toISOString().slice(0,10):new Date().toISOString().slice(0,10);
+      mapped.push({date,asset:'BTC',type:net>0?'Deposit':'Withdrawal',qty:Math.abs(net)/1e8,price:0,priceCurrency:db.settings.currency,fee,feeAsset:fee>0?'BTC':undefined,priceSource:'mempool.space public address history',notes:`Bitcoin address net movement; ${tx.status?.confirmed?'confirmed':'unconfirmed'}${outgoing?'; network fee requires review':''}`,txHash:tx.txid,source:'mempool-bitcoin',sourceKey:`mempool-bitcoin:${normalized}:${tx.txid}`,wallet:address,accountId:`bitcoin:${normalized}`,network:'Bitcoin'});
+    }
+    const start=db.transactions.length;let added=0,duplicates=0;
+    for(const tx of mapped){if(addImported(tx))added++;else duplicates++}
+    postPendingTransactions(db.transactions.slice(start));save();
+    const message=`Bitcoin sync complete: ${added} added, ${duplicates} duplicates skipped. Review movements and fee allocation.`;
+    render();
+    const nextStatus=document.getElementById('bitcoinSyncStatus');
+    if(nextStatus)nextStatus.textContent=message;
+  }catch(error){status.textContent=`Bitcoin sync failed: ${error.message}`}
+}
+async function solanaRpc(method,params){
+  const response=await fetch('https://api.mainnet-beta.solana.com',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+  if(!response.ok)throw Error(`Solana RPC HTTP ${response.status}`);
+  const data=await response.json();
+  if(data.error)throw Error(data.error.message||`Solana RPC ${method} failed`);
+  return data.result;
+}
+async function syncSolanaAddress(){
+  const address=document.getElementById('solanaAddress').value.trim(),status=document.getElementById('solanaSyncStatus');
+  if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)){status.textContent='Enter a valid Solana public address.';return}
+  try{
+    status.textContent='Fetching up to 100 recent Solana signatures…';
+    const signatures=await solanaRpc('getSignaturesForAddress',[address,{limit:100,commitment:'confirmed'}]);
+    if(!Array.isArray(signatures))throw Error('Solana RPC returned an invalid signature list.');
+    const records=[];
+    for(let i=0;i<signatures.length;i+=4){
+      status.textContent=`Fetching Solana transactions ${Math.min(i+4,signatures.length)}/${signatures.length}…`;
+      const batch=await Promise.all(signatures.slice(i,i+4).map(async signature=>({
+        signature,
+        transaction:await solanaRpc('getTransaction',[signature.signature,{encoding:'jsonParsed',commitment:'confirmed',maxSupportedTransactionVersion:0}])
+      })));
+      records.push(...batch);
+    }
+    const mapped=[];
+    for(const {signature,transaction} of records){
+      if(signature.err||!transaction?.meta)continue;
+      const message=transaction.transaction?.message,meta=transaction.meta;
+      const keys=(message?.accountKeys||[]).map(key=>typeof key==='string'?key:key.pubkey);
+      const accountIndex=keys.indexOf(address);
+      if(accountIndex<0)continue;
+      const feeLamports=keys[0]===address?BigInt(String(meta.fee||0)):0n;
+      const pre=BigInt(String(meta.preBalances?.[accountIndex]||0)),post=BigInt(String(meta.postBalances?.[accountIndex]||0));
+      const solDelta=post-pre;
+      const txid=String(signature.signature),date=dateFromAny(signature.blockTime||transaction.blockTime);
+      if(solDelta!==0n)mapped.push({date,asset:'SOL',type:solDelta>0n?'Deposit':'Withdrawal',qty:Number(solDelta<0n?-solDelta:solDelta)/1e9,price:0,priceCurrency:db.settings.currency,fee:Number(feeLamports)/1e9,feeAsset:feeLamports>0n?'SOL':undefined,priceSource:'Solana public RPC',notes:'Solana native balance change; review transaction classification',txHash:txid,source:'solana-rpc',sourceKey:`solana-rpc:${address}:${txid}:SOL`,wallet:address,accountId:`solana:${address}`,network:'Solana'});
+      const tokenChanges=new Map();
+      const addTokenBalances=(balances,side)=>{
+        for(const balance of balances||[]){
+          if(balance.owner!==address||!balance.mint)continue;
+          const decimals=Number(balance.uiTokenAmount?.decimals);
+          if(!Number.isInteger(decimals)||decimals<0||decimals>30)continue;
+          const key=balance.mint,change=tokenChanges.get(key)||{pre:0n,post:0n,decimals};
+          if(change.decimals!==decimals)continue;
+          change[side]+=BigInt(String(balance.uiTokenAmount?.amount||0));
+          tokenChanges.set(key,change);
+        }
+      };
+      addTokenBalances(meta.preTokenBalances,'pre');addTokenBalances(meta.postTokenBalances,'post');
+      for(const [mint,change] of tokenChanges){
+        const delta=change.post-change.pre;
+        if(delta===0n)continue;
+        const quantity=Number(delta<0n?-delta:delta)/Math.pow(10,change.decimals);
+        if(!Number.isFinite(quantity)||quantity<=0)continue;
+        mapped.push({date,asset:`SPL:${mint}`,type:delta>0n?'Deposit':'Withdrawal',qty:quantity,price:0,priceCurrency:db.settings.currency,notes:`Solana SPL token movement; mint ${mint}; review symbol and classification`,txHash:txid,source:'solana-rpc',sourceKey:`solana-rpc:${address}:${txid}:${mint}`,wallet:address,accountId:`solana:${address}`,network:'Solana'});
+      }
+    }
+    const start=db.transactions.length;let added=0,duplicates=0;
+    for(const tx of mapped){if(addImported(tx))added++;else duplicates++}
+    postPendingTransactions(db.transactions.slice(start));save();
+    const message=`Solana sync complete: ${added} added, ${duplicates} duplicates skipped. Up to 100 recent confirmed transactions checked; token mint IDs need review.`;
+    render();
+    const nextStatus=document.getElementById('solanaSyncStatus');
+    if(nextStatus)nextStatus.textContent=message;
+  }catch(error){status.textContent=`Solana sync failed: ${error.message}`}
+}
+
+function accounts(){shell('Chart of Accounts',`<section class="card"><div class="head"><h2>Ledger accounts</h2><button class="btn" onclick="newAccount()">+ Add account</button></div><table><thead><tr><th>CODE</th><th>ACCOUNT</th><th>TYPE</th></tr></thead><tbody>${db.accounts.map(a=>`<tr><td>${esc(a[0])}</td><td>${esc(a[1])}</td><td>${esc(a[2])}</td></tr>`).join('')}</tbody></table></section><div class="notice">Automatic journals use the standard cash, crypto asset, fee, realized gain/loss, and rewards accounts. Movement transactions remain pending until wallet/account mapping is available.</div>`)}
+function newAccount(){let c=prompt('Account code?');if(!c)return;let n=prompt('Account name?');if(!n)return;let t=prompt('Type: Asset, Liability, Equity, Income or Expense','Asset');if(t){db.accounts.push([c,n,t]);save();render()}}
+function retryJournalPosting(){
+  postPendingTransactions(db.transactions.filter(tx=>!activeJournalEntry(tx.id)));
+  save();render();
+}
+function usesUSTaxProfile(){
+  return /^(us|usa|united states|united states of america)$/i.test(String(db.settings.country||'').trim());
+}
+function usTaxDispositionRows(result,year){
+  return result.sales.filter(sale=>transactionYear(sale.tx)===year).flatMap(sale=>{
+    const matches=sale.matches.length?sale.matches:[{date:'',quantity:sale.qty,basis:null,type:'Unmatched'}];
+    return matches.map(match=>{
+      const proceeds=sale.netProceeds===null?null:sale.netProceeds*match.quantity/sale.qty;
+      const gain=proceeds===null||match.basis===null?null:proceeds-match.basis;
+      const term=isLongTermHolding(match.date,sale.tx.date);
+      return{sale,match,proceeds,gain,term};
+    });
+  });
+}
+function usTaxIncomeRows(transactions,year){
+  return transactions.filter(tx=>tx.type==='Reward'&&transactionYear(tx)===year).map(tx=>({tx,amount:transactionPrice(tx)}));
+}
+function downloadUsTaxCsv(){
+  if(!usesUSTaxProfile()){alert('Set the tax jurisdiction to United States in Settings before exporting this report.');return}
+  if(db.settings.currency!=='USD'){alert('Set the reporting currency to USD and review all valuations before exporting a US tax report.');return}
+  const year=Number(db.settings.taxYear)||new Date().getFullYear();
+  const result=calculateTaxResults(db.transactions,'FIFO');
+  const dispositions=usTaxDispositionRows(result,year),income=usTaxIncomeRows(db.transactions,year);
+  const rows=[['Tax year','Event','Asset','Quantity','Date acquired','Date sold or received','Holding period','Proceeds or income (USD)','Cost basis (USD)','Gain or loss (USD)','Status','Transaction ID']];
+  for(const item of dispositions){
+    const {sale,match,proceeds,gain,term}=item;
+    rows.push([year,'Disposition',sale.asset,match.quantity,match.date||'Unknown',sale.tx.date,term===null?'Unclassified':term?'Long-term':'Short-term',proceeds===null?'':moneyRound(proceeds),match.basis===null?'':moneyRound(match.basis),gain===null?'':moneyRound(gain),gain===null?'Incomplete':'Estimate',sale.tx.id]);
+  }
+  for(const item of income){
+    rows.push([year,'Recorded reward income',item.tx.asset,item.tx.qty,'',item.tx.date,'',item.amount===null?'':moneyRound(item.amount),'','',item.amount===null?'Price needed':'Review classification',item.tx.id]);
+  }
+  const content=rows.map(row=>row.map(value=>`"${String(value??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
+  const link=document.createElement('a');
+  const objectUrl=URL.createObjectURL(new Blob([content],{type:'text/csv'}));
+  link.href=objectUrl;
+  link.download=`apna-us-tax-estimate-${year}.csv`;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(objectUrl),1000);
+}
+function journal(){
+  const entries=[...db.journalEntries].sort((a,b)=>String(b.date).localeCompare(String(a.date))||String(b.id).localeCompare(String(a.id)));
+  const activeCount=entries.filter(entry=>entry.status==='Posted'&&!entry.isReversal).length;
+  const pending=db.transactions.filter(tx=>!activeJournalEntry(tx.id));
+  const ledger=new Map(db.accounts.map(account=>[String(account[0]),{code:String(account[0]),name:String(account[1]),type:String(account[2]),debit:0,credit:0}]));
+  for(const entry of entries){
+    if(!['Posted','Reversed'].includes(entry.status))continue;
+    for(const line of entry.lines||[]){
+      const account=ledger.get(String(line.accountCode))||{code:String(line.accountCode),name:String(line.accountName||'Unlisted account'),type:'Other',debit:0,credit:0};
+      account.debit+=journalAmount(line.debit||0);account.credit+=journalAmount(line.credit||0);ledger.set(account.code,account);
+    }
+  }
+  let totalDebit=0,totalCredit=0;
+  const trialRows=[...ledger.values()].map(account=>{
+    const net=account.debit-account.credit;
+    const debitBalance=Math.max(0,net),creditBalance=Math.max(0,-net);
+    totalDebit+=debitBalance;totalCredit+=creditBalance;
+    return `<tr><td>${esc(account.code)}</td><td>${esc(account.name)}</td><td>${esc(account.type)}</td><td>${moneyIn(debitBalance/100,db.settings.currency)}</td><td>${moneyIn(creditBalance/100,db.settings.currency)}</td></tr>`;
+  }).join('');
+  const entryRows=entries.length?entries.map(entry=>{
+    const debit=(entry.lines||[]).reduce((sum,line)=>sum+journalAmount(line.debit||0),0)/100;
+    const credit=(entry.lines||[]).reduce((sum,line)=>sum+journalAmount(line.credit||0),0)/100;
+    return `<tr><td>${esc(entry.date)}</td><td><b>${esc(entry.id)}</b></td><td>${esc(entry.transactionId)}</td><td>${esc(entry.memo)}</td><td><span class="tag ${entry.status==='Posted'?'':'pending'}">${esc(entry.status)}</span></td><td>${esc(entry.currency)}</td><td>${moneyIn(debit,entry.currency)}</td><td>${moneyIn(credit,entry.currency)}</td></tr>`;
+  }).join(''):'<tr><td colspan="8" class="empty-state">No journal entries have been posted yet.</td></tr>';
+  const pendingRows=pending.length?pending.map(tx=>`<tr><td>${esc(tx.date)}</td><td>${esc(tx.asset)}</td><td>${esc(tx.type)}</td><td>${money(tx.price>0?val(tx):0)}</td><td><span class="tag pending">${esc(journalStatus(tx))}</span></td><td><button class="btn alt" onclick="editTransaction(${Number(tx.id)})">Review</button></td></tr>`).join(''):'<tr><td colspan="6" class="empty-state">No transactions are waiting for journal posting.</td></tr>';
+  const lineDetails=entries.length?entries.map(entry=>`<details class="journal-detail"><summary>${esc(entry.id)} · ${esc(entry.date)} · ${esc(entry.memo)} (${esc(entry.status)})</summary><div class="tablewrap"><table><thead><tr><th>ACCOUNT</th><th>DETAIL</th><th>DEBIT</th><th>CREDIT</th></tr></thead><tbody>${(entry.lines||[]).map(line=>`<tr><td>${esc(line.accountCode)} · ${esc(line.accountName)}</td><td>${line.asset?`${quantity(line.quantity)} ${esc(line.asset)}`:''}</td><td>${moneyIn(line.debit,entry.currency)}</td><td>${moneyIn(line.credit,entry.currency)}</td></tr>`).join('')}</tbody></table></div></details>`).join(''):'<p class="small">Posted journal lines will appear here.</p>';
+  shell('General Ledger',`<div class="grid stats"><section class="card metric-card"><span class="metric-label">Posted entries</span><strong class="metric">${activeCount}</strong><span class="metric-note">Active journal entries</span></section><section class="card metric-card"><span class="metric-label">Pending transactions</span><strong class="metric">${pending.length}</strong><span class="metric-note">Need pricing, basis, or account mapping</span></section><section class="card metric-card"><span class="metric-label">Trial balance</span><strong class="metric">${totalDebit===totalCredit?'Balanced':'Out of balance'}</strong><span class="metric-note">Debits ${moneyIn(totalDebit/100,db.settings.currency)} · Credits ${moneyIn(totalCredit/100,db.settings.currency)}</span></section></div>
+  <section class="card"><div class="head"><div><h2>Posting queue</h2><div class="small">Eligible imports post automatically. Retry after fixing price or transaction details.</div></div><button class="btn alt" onclick="retryJournalPosting()">Retry eligible transactions</button></div><div class="tablewrap"><table><thead><tr><th>DATE</th><th>ASSET</th><th>TYPE</th><th>VALUE</th><th>STATUS</th><th></th></tr></thead><tbody>${pendingRows}</tbody></table></div><div class="notice">Unpriced records, unsupported types, crypto-denominated fees without a valuation, and movements needing wallet/account mapping remain unposted. They are not forced into balancing suspense entries.</div></section>
+  <section class="card section"><h2>Trial balance</h2><div class="tablewrap"><table><thead><tr><th>CODE</th><th>ACCOUNT</th><th>TYPE</th><th>DEBIT BALANCE</th><th>CREDIT BALANCE</th></tr></thead><tbody>${trialRows}</tbody><tfoot><tr><th colspan="3">Totals</th><th>${moneyIn(totalDebit/100,db.settings.currency)}</th><th>${moneyIn(totalCredit/100,db.settings.currency)}</th></tr></tfoot></table></div></section>
+  <section class="card section"><h2>Journal register</h2><div class="tablewrap"><table><thead><tr><th>DATE</th><th>ENTRY</th><th>TX ID</th><th>MEMO</th><th>STATUS</th><th>CURRENCY</th><th>DEBITS</th><th>CREDITS</th></tr></thead><tbody>${entryRows}</tbody></table></div></section>
+  <section class="card section"><h2>Journal lines</h2>${lineDetails}</section>
+  <div class="notice">Entries use the current chart of accounts and selected reporting currency. This initial posting engine supports valued buys, complete-basis sells, rewards, and crypto-denominated fee transactions. It is not a certified accounting system; review the mapping and your accountant’s policies.</div>`);
+}
+function reportCsv(filename,headers,rows){
+  const content=[headers,...rows].map(row=>row.map(value=>`"${String(value??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([content],{type:'text/csv'}));
+  link.download=filename;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+}
+function reportTransactionsInRange(range,asOf){
+  let transactions=[...db.transactions];
+  if(!range||range==='all')return transactions.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+  if(asOf)transactions=transactions.filter(tx=>String(tx.date||'')<=asOf);
+  const end=asOf?new Date(`${asOf}T00:00:00`):new Date();
+  let start;
+  if(range==='ytd')start=new Date(end.getFullYear(),0,1);
+  else{
+    const days=range==='30d'?30:90;
+    start=new Date(end.getFullYear(),end.getMonth(),end.getDate()-days);
+  }
+  return transactions.filter(tx=>{
+    const date=new Date(`${tx.date}T00:00:00`);
+    return !Number.isNaN(date.getTime())&&date>=start&&date<=end;
+  }).sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+}
+function reportInventory(transactions){
+  const inventory=new Map();
+  for(const tx of transactions){
+    const asset=String(tx.asset||'').trim().toUpperCase();
+    if(!asset)continue;
+    const direction=flowDirection(tx);
+    const feeAsset=String(tx.feeAsset||'').trim().toUpperCase();
+    const fee=Number(tx.fee)||0;
+    const cryptoFee=fee>0&&feeAsset&&tx.type!=='Fee';
+    if(direction==='in'||direction==='out'){
+      const item=inventory.get(asset)||{asset,qty:0,activity:0,sources:new Set()};
+      item.qty+=direction==='in'?Number(tx.qty)||0:-(Number(tx.qty)||0);
+      item.activity++;
+      item.sources.add(walletSourceName(tx));
+      inventory.set(asset,item);
+    }
+    if(cryptoFee){
+      const item=inventory.get(feeAsset)||{asset:feeAsset,qty:0,activity:0,sources:new Set()};
+      item.qty-=fee;
+      item.activity++;
+      item.sources.add(walletSourceName(tx));
+      inventory.set(feeAsset,item);
+    }
+  }
+  return [...inventory.values()].filter(item=>Math.abs(item.qty)>1e-10).map(item=>({...item,sources:[...item.sources]})).sort((a,b)=>b.qty-a.qty);
+}
+function reportTrialBalance(){
+  const ledger=new Map(db.accounts.map(account=>[String(account[0]),{code:String(account[0]),name:String(account[1]),type:String(account[2]),debit:0,credit:0}]));
+  let postedCount=0;
+  for(const entry of db.journalEntries||[]){
+    if(entry.status==='Posted'){
+      postedCount++;
+      for(const line of entry.lines||[]){
+        const account=ledger.get(String(line.accountCode))||{code:String(line.accountCode),name:String(line.accountName||'Unlisted account'),type:'Other',debit:0,credit:0};
+        account.debit+=(Number(line.debit)||0)*100;
+        account.credit+=(Number(line.credit)||0)*100;
+        ledger.set(account.code,account);
+      }
+    }
+  }
+  const rows=[...ledger.values()].map(account=>{
+    const net=(account.debit-account.credit)/100;
+    return {...account,debitBalance:Math.max(0,net),creditBalance:Math.max(0,-net)};
+  }).filter(account=>account.debitBalance>0||account.creditBalance>0);
+  const debit=rows.reduce((sum,account)=>sum+account.debitBalance,0);
+  const credit=rows.reduce((sum,account)=>sum+account.creditBalance,0);
+  return{rows,debit,credit,balanced:Math.abs(debit-credit)<0.005,postedCount};
+}
+function downloadAllTransactionsReport(transactions){
+  reportCsv('apna-all-transactions-report.csv',
+    ['Date','Asset','Type','Category','Quantity','Unit price','Currency','Value','Fee','From address','To address','Wallet name','Fee asset/currency','Review status','Accounting status','Reconciled','Transaction ID'],
+    transactions.map(tx=>[tx.date,tx.asset,tx.type,transactionCategory(tx),tx.qty,tx.price,transactionCurrency(tx),val(tx),tx.fee,tx.from||'',tx.to||'',tx.wallet||'',tx.feeAsset||tx.feeCurrency||tx.priceCurrency||db.settings.currency,tx.status||'Needs review',journalStatus(tx),tx.reconciled?'Reconciled':'Not reconciled',tx.id]));
+}
+function downloadInventoryReport(inventory){
+  reportCsv('apna-inventory-report.csv',
+    ['Asset','Quantity','Wallet or exchange','Activity records','Unit price','Estimated value','Reporting currency'],
+    inventory.map(item=>{
+      const price=marketPriceFor(item.asset);
+      return[item.asset,item.qty,item.sources.join('; ')||'Manual / imported',item.activity,price?.price||'',price?moneyRound(price.price*item.qty):'',db.settings.currency];
+    }));
+}
+function downloadBalanceReport(inventory){
+  reportCsv('apna-balance-report.csv',
+    ['Asset','Quantity','Estimated unit price','Estimated balance','Reporting currency'],
+    inventory.map(item=>{
+      const price=marketPriceFor(item.asset);
+      return[item.asset,item.qty,price?.price||'',price?moneyRound(price.price*item.qty):'',db.settings.currency];
+    }));
+}
+function downloadTrialBalanceReport(){
+  const trial=reportTrialBalance();
+  reportCsv('apna-trial-balance.csv',
+    ['Account code','Account name','Account type','Debit balance','Credit balance','Currency'],
+    trial.rows.map(account=>[account.code,account.name,account.type,moneyRound(account.debitBalance),moneyRound(account.creditBalance),db.settings.currency]));
+}
+function applyReportFilters(){
+  db.settings.reportRange=document.getElementById('reportRange')?.value||'all';
+  db.settings.reportAsOf=document.getElementById('reportAsOf')?.value||'';
+  save();
+  render();
+}
+function reports(){
+  const range=db.settings.reportRange||'all';
+  const asOf=db.settings.reportAsOf||new Date().toISOString().slice(0,10);
+  const transactions=reportTransactionsInRange(range,asOf);
+  const inventory=reportInventory(transactions);
+  const trial=reportTrialBalance();
+  const tax=calculateTaxResults(db.transactions,db.settings.method);
+  const rewardIncome=db.transactions.filter(tx=>tx.type==='Reward'&&(!asOf||String(tx.date||'')<=asOf)).reduce((sum,tx)=>sum+(transactionPrice(tx)||0),0);
+  const tradingFees=db.transactions.filter(tx=>(!asOf||String(tx.date||'')<=asOf)&&Number(tx.fee)>0).reduce((sum,tx)=>{
+    const fee=transactionFee(tx);
+    return sum+(fee===null?0:fee);
+  },0);
+  const grossRecorded=transactions.reduce((sum,tx)=>sum+val(tx),0);
+  const reconciled=transactions.filter(tx=>tx.reconciled===true).length;
+  const needsReview=transactions.filter(tx=>tx.status!=='Reviewed').length;
+  const rangeOptions=[['all','All time'],['30d','Last 30 days'],['90d','Last 90 days'],['ytd','Year to date']].map(([value,label])=>`<option value="${value}" ${range===value?'selected':''}>${label}</option>`).join('');
+  const inventoryRows=inventory.length?inventory.map(item=>{
+    const price=marketPriceFor(item.asset);
+    return `<tr><td><b>${esc(item.asset)}</b></td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${esc(item.sources.join(', ')||'Manual / imported')}</td><td>${item.activity}</td><td>${price?money(price.price):'—'}</td><td>${price?money(price.price*item.qty):'—'}</td></tr>`;
+  }).join(''):'<tr><td colspan="6" class="empty-state">No inventory balances are available for this report period.</td></tr>';
+  const transactionRows=transactions.length?transactions.map(tx=>`<tr><td>${esc(tx.date)}</td><td><b>${esc(tx.asset)}</b></td><td>${esc(tx.type)}</td><td>${esc(transactionCategory(tx))}</td><td>${quantity(tx.qty)}</td><td>${money(val(tx))}</td><td><span class="tag ${tx.status==='Reviewed'?'':'pending'}">${esc(tx.status||'Needs review')}</span></td><td><span class="tag ${tx.reconciled?'':'pending'}">${tx.reconciled?'Reconciled':'Not reconciled'}</span></td></tr>`).join(''):'<tr><td colspan="8" class="empty-state">No transactions match this report period.</td></tr>';
+  const trialRows=trial.rows.length?trial.rows.map(account=>`<tr><td>${esc(account.code)}</td><td>${esc(account.name)}</td><td>${esc(account.type)}</td><td>${money(account.debitBalance)}</td><td>${money(account.creditBalance)}</td></tr>`).join(''):'<tr><td colspan="5" class="empty-state">No posted journal balances are available.</td></tr>';
+  shell('Accounting Reports',`
+    <div class="grid stats">
+      <section class="card metric-card"><span class="metric-label">Transactions</span><strong class="metric">${transactions.length}</strong><span class="metric-note">${reconciled} reconciled · ${needsReview} need review</span></section>
+      <section class="card metric-card"><span class="metric-label">Inventory assets</span><strong class="metric">${inventory.length}</strong><span class="metric-note">Estimated net positions</span></section>
+      <section class="card metric-card"><span class="metric-label">Gross recorded value</span><strong class="metric">${money(grossRecorded)}</strong><span class="metric-note">Selected reporting period</span></section>
+      <section class="card metric-card"><span class="metric-label">Trial balance</span><strong class="metric">${trial.postedCount?trial.balanced?'Balanced':'Out of balance':'No postings'}</strong><span class="metric-note">${money(trial.debit)} debits · ${money(trial.credit)} credits</span></section>
+    </div>
+    <section class="card">
+      <div class="head"><div><span class="section-eyebrow">REPORT CONTROLS</span><h2>Inventory and transaction period</h2></div></div>
+      <div class="formgrid">
+        <div class="field"><label for="reportRange">Date range</label><select id="reportRange">${rangeOptions}</select></div>
+        <div class="field"><label for="reportAsOf">As of date</label><input id="reportAsOf" type="date" value="${esc(asOf)}"></div>
+      </div>
+      <div class="row"><button class="btn" type="button" onclick="applyReportFilters()">Apply filters</button><button class="btn alt" type="button" onclick="print()">Print report</button></div>
+    </section>
+    <section class="card section" id="balance-report">
+      <div class="head"><div><span class="section-eyebrow">BALANCE REPORT</span><h2>Crypto asset balances</h2><p class="small">Estimated net crypto quantities as of ${esc(asOf)}.</p></div><button class="btn alt" type="button" onclick="downloadBalanceReport(reportInventory(reportTransactionsInRange('${range}','${asOf}')))">Export CSV</button></div>
+      <div class="tablewrap"><table><thead><tr><th>ASSET</th><th>QUANTITY</th><th>WALLET / EXCHANGE</th><th>ACTIVITY</th><th>UNIT PRICE (${esc(db.settings.currency)})</th><th>EST. VALUE (${esc(db.settings.currency)})</th></tr></thead><tbody>${inventoryRows}</tbody></table></div>
+    </section>
+    <section class="card section" id="all-transactions-report">
+      <div class="head"><div><span class="section-eyebrow">ALL TRANSACTIONS REPORT</span><h2>Transaction register</h2><p class="small">${transactions.length} records in the selected period.</p></div><button class="btn alt" type="button" onclick="downloadAllTransactionsReport(reportTransactionsInRange('${range}','${asOf}'))">Export CSV</button></div>
+      <div class="tablewrap"><table><thead><tr><th>DATE</th><th>ASSET</th><th>TYPE</th><th>CATEGORY</th><th>QUANTITY</th><th>RECORDED VALUE</th><th>REVIEW</th><th>RECONCILIATION</th></tr></thead><tbody>${transactionRows}</tbody></table></div>
+    </section>
+    <section class="card section" id="inventory-report">
+      <div class="head"><div><span class="section-eyebrow">INVENTORY REPORT</span><h2>Asset inventory by quantity</h2><p class="small">Net units and source activity for each asset.</p></div><button class="btn alt" type="button" onclick="downloadInventoryReport(reportInventory(reportTransactionsInRange('${range}','${asOf}')))">Export CSV</button></div>
+      <div class="tablewrap"><table><thead><tr><th>ASSET</th><th>INVENTORY QUANTITY</th><th>SOURCE</th><th>ACTIVITY</th><th>UNIT PRICE (${esc(db.settings.currency)})</th><th>EST. VALUE (${esc(db.settings.currency)})</th></tr></thead><tbody>${inventoryRows}</tbody></table></div>
+    </section>
+    <section class="card section" id="crypto-accounting-reports">
+      <div class="head"><div><span class="section-eyebrow">CRYPTO ACCOUNTING REPORTS</span><h2>Ledger and income summaries</h2></div><button class="btn alt" type="button" onclick="downloadTrialBalanceReport()">Export trial balance CSV</button></div>
+      <div class="grid stats">
+        <div class="card"><div class="muted">Reward income candidates</div><div class="metric">${money(rewardIncome)}</div></div>
+        <div class="card"><div class="muted">Recorded fees</div><div class="metric">${money(tradingFees)}</div></div>
+        <div class="card"><div class="muted">Realized gain / loss</div><div class="metric">${money(tax.totalGain)}</div></div>
+        <div class="card"><div class="muted">Incomplete cost-basis sales</div><div class="metric">${tax.unknownBasisCount}</div></div>
+      </div>
+      <h3 style="margin-top:18px">Trial balance</h3>
+      <div class="tablewrap"><table><thead><tr><th>CODE</th><th>ACCOUNT</th><th>TYPE</th><th>DEBIT BALANCE</th><th>CREDIT BALANCE</th></tr></thead><tbody>${trialRows}</tbody><tfoot><tr><th colspan="3">Totals</th><th>${money(trial.debit)}</th><th>${money(trial.credit)}</th></tr></tfoot></table></div>
+      <p><a class="btn alt" href="journal.html">Open General Ledger</a> <a class="btn alt" href="tax.html">Open Crypto Tax</a></p>
+    </section>
+    <div class="notice">Balance and inventory quantities are estimates from recorded activity. Recorded prices and CoinGecko quotes may be incomplete. Trial balance and tax summaries remain subject to accounting and tax professional review.</div>
+  `);
+}
+function tax(){
+  const usProfile=usesUSTaxProfile(),currentYear=new Date().getFullYear();
+  const years=[...new Set([currentYear,Number(db.settings.taxYear)||currentYear,...db.transactions.map(transactionYear).filter(Boolean)])].sort((a,b)=>b-a);
+  const selectedYear=Number(db.settings.taxYear)||currentYear;
+  const currencyReady=!usProfile||db.settings.currency==='USD';
+  const method=usProfile?'FIFO':db.settings.method;
+  const result=calculateTaxResults(db.transactions,method);
+  const sales=usProfile?(currencyReady?result.sales.filter(sale=>transactionYear(sale.tx)===selectedYear):[]):result.sales;
+  const dispositions=usProfile&&currencyReady?usTaxDispositionRows(result,selectedYear):[];
+  const income=usProfile?(currencyReady?usTaxIncomeRows(db.transactions,selectedYear):[]):[];
+  const incomeTotal=income.reduce((sum,item)=>sum+(item.amount||0),0);
+  const incomeMissingCount=income.filter(item=>item.amount===null).length;
+  const totalProceeds=usProfile?sales.reduce((sum,sale)=>sum+(sale.netProceeds||0),0):result.totalProceeds;
+  const totalBasis=usProfile?sales.reduce((sum,sale)=>sum+sale.costBasis,0):result.totalKnownBasis;
+  const completeSales=sales.filter(sale=>sale.complete);
+  const totalGain=usProfile?completeSales.reduce((sum,sale)=>sum+sale.gain,0):result.totalGain;
+  const completeCount=usProfile?completeSales.length:result.completeCount;
+  const missingPriceCount=usProfile?sales.filter(sale=>sale.grossProceeds===null).length:result.missingPriceCount;
+  const unknownBasisCount=usProfile?sales.filter(sale=>sale.unknownQty>1e-10).length:result.unknownBasisCount;
+  const shortGain=dispositions.filter(item=>item.term===false&&item.gain!==null).reduce((sum,item)=>sum+item.gain,0);
+  const longGain=dispositions.filter(item=>item.term===true&&item.gain!==null).reduce((sum,item)=>sum+item.gain,0);
+  const proceedsNote=usProfile?`${selectedYear} tax year · net of recorded fees`:missingPriceCount?`${missingPriceCount} sale${missingPriceCount===1?'':'s'} missing a usable price`:`${sales.length} recorded sale${sales.length===1?'':'s'}`;
+  const basisNote=unknownBasisCount?`${unknownBasisCount} disposal${unknownBasisCount===1?'':'s'} with unknown basis`:'Matched from recorded acquisition lots';
+  const gainLabel=!result.supported?'Method unsupported':!sales.length?'No disposals':completeCount?money(totalGain):'Incomplete';
+  const gainNote=usProfile?`${money(shortGain)} short-term · ${money(longGain)} long-term`:!result.supported?'Select FIFO, LIFO or Average Cost':`${completeCount} of ${sales.length} disposals fully calculated`;
+  const legacyRows=sales.length?sales.map(sale=>{
+    const fee=sale.fee===null?statusBadge('Not available'):money(sale.fee);
+    const basis=sale.unknownQty>1e-10?(sale.costBasis?`${money(sale.costBasis)} known · ${quantity(sale.unknownQty)} ${esc(sale.asset)} unknown`:`Unknown · ${quantity(sale.unknownQty)} ${esc(sale.asset)}`):money(sale.costBasis);
+    const gain=sale.complete?money(sale.gain):'Incomplete';
+    const status=sale.complete?'Calculated':sale.unknownQty>1e-10?'Missing cost basis':sale.grossProceeds===null?'Missing proceeds price':'Fee not valued';
+    return `<tr><td>${esc(sale.tx.date)}</td><td><b>${esc(sale.asset)}</b></td><td>${quantity(sale.qty)} ${esc(sale.asset)}</td><td>${sale.grossProceeds===null?statusBadge('Not available'):money(sale.grossProceeds)}</td><td>${fee}</td><td>${sale.netProceeds===null?statusBadge('Not available'):money(sale.netProceeds)}</td><td>${basis}</td><td>${gain}</td><td><span class="tag ${sale.complete?'':'pending'}">${status}</span></td></tr>`;
+  }).join(''):'<tr><td colspan="9" class="empty-state">No Sell transactions recorded. Only explicit Sell records count as disposals; withdrawals are treated as possible transfers.</td></tr>';
+  const dispositionRows=dispositions.length?dispositions.map(item=>{
+    const term=item.term===null?'Unclassified':item.term?'Long-term':'Short-term';
+    const status=item.gain===null?'Needs price or basis review':'Estimate';
+    return `<tr><td>${esc(item.match.date||'Unknown')}</td><td>${esc(item.sale.tx.date)}</td><td><b>${esc(item.sale.asset)}</b></td><td>${quantity(item.match.quantity)} ${esc(item.sale.asset)}</td><td>${term}</td><td>${item.proceeds===null?statusBadge('Not available'):money(item.proceeds)}</td><td>${item.match.basis===null?'Unknown':money(item.match.basis)}</td><td>${item.gain===null?'Incomplete':money(item.gain)}</td><td><span class="tag ${item.gain===null?'pending':''}">${status}</span></td></tr>`;
+  }).join(''):'<tr><td colspan="9" class="empty-state">No matched disposals for this tax year.</td></tr>';
+  const incomeRows=income.length?income.map(item=>`<tr><td>${esc(item.tx.date)}</td><td><b>${esc(item.tx.asset)}</b></td><td>${quantity(item.tx.qty)} ${esc(item.tx.asset)}</td><td>${item.amount===null?statusBadge('Not available'):money(item.amount)}</td><td><span class="tag ${item.amount===null?'pending':''}">${item.amount===null?'Needs valuation':'Review classification'}</span></td></tr>`).join(''):'<tr><td colspan="5" class="empty-state">No Reward transactions recorded for this tax year.</td></tr>';
+  const feeUnknown=sales.filter(sale=>sale.fee===null).length;
+  const unreviewed=sales.filter(sale=>sale.tx.status!=='Reviewed').length;
+  const warningParts=[];
+  if(usProfile){
+    warningParts.push('US federal estimate only. The CSV is a workpaper, not Form 8949, Schedule D, a tax return, or tax advice.');
+    warningParts.push('Lots are separated by recorded account. Basis continuity is estimated only for matched same-hash wallet transfers with matching asset/event and near-equal quantity; transfer lot allocation follows acquisition order. Unmatched movements, exact-lot identification, and 1099-DA reconciliation still require review. Do not file this estimate as-is.');
+    warningParts.push('Recorded Reward transactions are shown as ordinary-income candidates at their entered fair market value. Confirm the type, receipt date/time, USD valuation, and tax treatment; other income types are not automatically included.');
+    warningParts.push('Crypto-denominated network fees may be separate taxable dispositions and are not included in this report. Review fee events and missing/unknown basis manually.');
+    if(!currencyReady)warningParts.push('Set the workspace reporting currency to USD and enter reviewed USD values before calculating or exporting a US report.');
+    if(unknownBasisCount)warningParts.push('Some dispositions have unknown cost basis because acquisition records are missing or deposits have not been reconciled.');
+    if(missingPriceCount)warningParts.push('Some disposals lack a usable USD proceeds value.');
+    if(incomeMissingCount)warningParts.push(`${incomeMissingCount} recorded Reward transaction${incomeMissingCount===1?'':'s'} need a USD valuation before income can be estimated.`);
+    if(feeUnknown)warningParts.push('Some sale fees are not valued in USD and are excluded from proceeds.');
+    if(unreviewed)warningParts.push(`${unreviewed} disposal${unreviewed===1?'':'s'} still need review.`);
+  }else{
+    if(!result.supported)warningParts.push('The saved cost-basis method is unsupported. Choose FIFO, LIFO or Average Cost to calculate results.');
+    if(missingPriceCount)warningParts.push('Some sale prices are missing or in a different currency from the current reporting currency.');
+    if(unknownBasisCount)warningParts.push('Deposits, missing-price acquisitions, or insufficient purchase history leave some units without a known cost basis.');
+    if(feeUnknown)warningParts.push('Some fees are recorded in a crypto asset (for Etherscan, usually ETH) and are excluded until valued in the reporting currency.');
+    if(unreviewed)warningParts.push(`${unreviewed} disposal${unreviewed===1?'':'s'} still need review; included in these estimates.`);
+    warningParts.push('To calculate results, use Transactions > Edit to classify confirmed sales as Sell and enter their unit prices. Verify acquisition types and prices; do not mark self-transfers as sales.');
+    warningParts.push('Deposits without a matching wallet transfer are incoming lots with unknown basis. Withdrawals are not treated as disposals; matched transfer events move recorded lots between accounts, but unmatched transfers and fee allocation remain unresolved.');
+    warningParts.push('Legacy prices without currency metadata are assumed to be USD. Use this estimate for review only, not tax filing; jurisdiction rules may differ.');
+  }
+  const methodOptions=costBasisMethods.map(value=>`<option ${value===db.settings.method?'selected':''}>${value}</option>`).join('');
+  const unsupportedOption=!costBasisMethods.includes(db.settings.method)?`<option selected disabled>${esc(db.settings.method)} (not supported)</option>`:'';
+  const yearOptions=years.map(year=>`<option value="${year}" ${year===selectedYear?'selected':''}>${year}</option>`).join('');
+  const stats=`<div class="grid stats ${usProfile?'us-tax-stats':''}">
+    <div class="card"><div class="muted">${usProfile?'Disposals recorded': 'Disposals recorded'}</div><div class="metric">${sales.length}</div><div class="metric-note">${usProfile?`${selectedYear} tax year`:'Explicit Sell records'}</div></div>
+    <div class="card"><div class="muted">${usProfile?'Net proceeds':'Gross sale proceeds'}</div><div class="metric">${currencyReady?money(totalProceeds):'USD required'}</div><div class="metric-note">${esc(proceedsNote)}</div></div>
+    <div class="card"><div class="muted">Known cost basis</div><div class="metric">${currencyReady?money(totalBasis):'USD required'}</div><div class="metric-note">${esc(basisNote)}</div></div>
+    <div class="card"><div class="muted">Realized gain / loss</div><div class="metric">${currencyReady?(completeCount===sales.length&&sales.length?gainLabel:completeCount?statusBadge(`Partial · ${gainLabel}`,'warning'):gainLabel):'USD required'}</div><div class="metric-note">${esc(gainNote)}</div></div>
+    ${usProfile?`<div class="card"><div class="muted">Recorded reward income</div><div class="metric">${currencyReady?money(incomeTotal):'USD required'}</div><div class="metric-note">${incomeMissingCount?`${incomeMissingCount} need valuation`:'Ordinary-income candidates · review classification'}</div></div>`:''}
+  </div>`;
+  const taxControls=usProfile
+    ?`<form id="usTaxYearForm" class="tax-method"><label for="usTaxYear">Tax year</label><select id="usTaxYear" name="year">${yearOptions}</select><button class="btn alt" type="submit">View year</button><button class="btn alt" type="button" onclick="downloadUsTaxCsv()">Export US tax workpaper CSV</button></form>`
+    :`<form id="taxMethodForm" class="tax-method"><label for="taxMethod">Cost-basis method</label><select id="taxMethod" name="method">${unsupportedOption}${methodOptions}</select><button class="btn alt" type="submit">Apply method</button><span class="small">Tax treatment depends on your jurisdiction; confirm an eligible method with a tax professional.</span></form>`;
+  const taxContent=usProfile
+    ?`${currencyReady?'':`<div class="notice">US reports require USD amounts. The current workspace currency is ${esc(db.settings.currency)}; change it in Settings and review values before using this report.</div>`}
+      <section class="card tax-workspace"><div class="section-heading"><div><span class="section-eyebrow">US FEDERAL TAX WORKPAPER</span><h2>${selectedYear} digital-asset activity</h2><p class="small">Capital disposals are estimated using FIFO. Reward entries are listed separately as income candidates.</p></div></div>${taxControls}
+      <h3>Capital dispositions</h3><div class="tablewrap"><table class="tax-table"><thead><tr><th>DATE ACQUIRED</th><th>DATE SOLD</th><th>ASSET</th><th>QUANTITY</th><th>TERM</th><th>PROCEEDS</th><th>BASIS</th><th>GAIN / LOSS</th><th>STATUS</th></tr></thead><tbody>${dispositionRows}</tbody></table></div>
+      <div class="grid stats"><div class="card"><div class="muted">Short-term known gain/loss</div><div class="metric">${currencyReady?money(shortGain):'USD required'}</div></div><div class="card"><div class="muted">Long-term known gain/loss</div><div class="metric">${currencyReady?money(longGain):'USD required'}</div></div></div>
+      <h3 class="section">Recorded reward income</h3><div class="tablewrap"><table><thead><tr><th>DATE RECEIVED</th><th>ASSET</th><th>QUANTITY</th><th>RECORDED FMV</th><th>REVIEW</th></tr></thead><tbody>${incomeRows}</tbody></table></div>
+      <div class="notice tax-notice">${warningParts.map(part=>`<p>${esc(part)}</p>`).join('')}<p>References: <a href="https://www.irs.gov/filing/digital-assets" target="_blank" rel="noopener">IRS Digital Assets guidance</a> · <a href="https://www.irs.gov/publications/p544" target="_blank" rel="noopener">IRS Publication 544</a> · <a href="https://www.irs.gov/irb/2024-31_IRB#REV-PROC-2024-28" target="_blank" rel="noopener">IRS Rev. Proc. 2024-28 (basis allocation)</a></p></div></section>`
+    :`<section class="card tax-workspace"><div class="section-heading"><div><span class="section-eyebrow">REALIZED ACTIVITY</span><h2>Proceeds and cost-basis matching</h2><p class="small">Calculations use ${esc(db.settings.currency)} and the saved transaction history.</p></div></div>${taxControls}<div class="tablewrap"><table class="tax-table"><thead><tr><th>DATE</th><th>ASSET</th><th>QUANTITY</th><th>GROSS PROCEEDS</th><th>VALUED FEES</th><th>NET PROCEEDS</th><th>COST BASIS</th><th>GAIN / LOSS</th><th>STATUS</th></tr></thead><tbody>${legacyRows}</tbody></table></div><div class="notice tax-notice">${warningParts.map(part=>`<p>${esc(part)}</p>`).join('')}</div></section>`;
+  shell('Crypto Tax',`${stats}${taxContent}<section class="card section"><h2>Tax workspace</h2><div class="report"><span>Tax jurisdiction</span><b>${esc(db.settings.country)}</b></div><p class="small">Results are review estimates. Taxable events, entity rules, elections, foreign-currency conversion, and tax owed are not determined here. Confirm classifications and calculations with a qualified tax professional.</p></section>`);
+  const yearForm=document.getElementById('usTaxYearForm');
+  if(yearForm)yearForm.onsubmit=e=>{
+    e.preventDefault();
+    db.settings.taxYear=Number(new FormData(e.currentTarget).get('year'));
+    save();render();
+  };
+  const methodForm=document.getElementById('taxMethodForm');
+  if(methodForm)methodForm.onsubmit=e=>{
+    e.preventDefault();
+    const selected=new FormData(e.currentTarget).get('method');
+    if(!costBasisMethods.includes(selected)){alert('Choose FIFO, LIFO or Average Cost.');return}
+    const methodChanged=db.settings.method!==selected;
+    db.settings.method=selected;
+    if(methodChanged)rebuildPostedSales();
+    save();render();
+  };
+}
+function settings(){const unsupportedMethod=!costBasisMethods.includes(db.settings.method)?`<option selected disabled>${esc(db.settings.method)} (not supported by calculator)</option>`:'';shell('Settings',`<section class="card"><h2>Workspace configuration</h2><form id="prefs"><div class="field"><label>Organization</label><input name="org" value="${esc(db.settings.org)}" required></div><div class="formgrid"><div class="field"><label>Currency</label><select name="currency">${['USD','PKR','EUR','GBP','CAD','AUD'].map(c=>`<option ${c===db.settings.currency?'selected':''}>${c}</option>`)}</select></div><div class="field"><label>Cost-basis method</label><select name="method">${unsupportedMethod}${costBasisMethods.map(c=>`<option ${c===db.settings.method?'selected':''}>${c}</option>`).join('')}</select><span class="small">Available methods are FIFO, LIFO and Average Cost. Jurisdiction rules may restrict your choice.</span></div></div><div class="field"><label>Tax jurisdiction</label><input name="country" value="${esc(db.settings.country)}"></div><button class="btn">Save settings</button></form></section><section class="card section"><h2>Data controls</h2><p class="muted">To back up, restore, or transfer data, use Import / Export. Resetting transactions cannot be undone.</p><button class="btn warn" onclick="resetData()">Reset transactions</button></section>`);prefs.onsubmit=e=>{e.preventDefault();let f=new FormData(prefs);const method=f.get('method')||db.settings.method,methodChanged=method!==db.settings.method,taxYear=db.settings.taxYear;db.settings={org:f.get('org'),currency:f.get('currency'),method,country:f.get('country')};if(taxYear)db.settings.taxYear=taxYear;if(methodChanged)rebuildPostedSales();save();render()}}
+function backup(){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(db,null,2)],{type:'application/json'}));a.download='apna-subledger-backup.json';a.click()}
+function restoreBackup(e){let r=new FileReader();r.onload=()=>{try{let x=JSON.parse(r.result);if(!x.transactions||!x.accounts||!x.settings)throw 0;db=x;if(!Array.isArray(db.journalEntries))db.journalEntries=[];ensureAccountingSchema();save();render()}catch{alert('Invalid backup file')}};r.readAsText(e.target.files[0])}
+function resetData(){if(confirm('Clear all transactions and journal entries?')){db.transactions=[];db.journalEntries=[];save();render()}}
+function wallets(){
+  const walletTransactions=db.transactions.filter(isWalletActivity),walletGroups=walletSourceGroups(walletTransactions);
+  const assets=[...new Set(walletTransactions.map(tx=>String(tx.asset||'').trim().toUpperCase()).filter(Boolean))].sort();
+  const types=[...new Set(walletTransactions.map(tx=>String(tx.type||'').trim()).filter(Boolean))].sort();
+  const categories=[...new Set(walletTransactions.map(transactionCategory))].sort();
+  const sources=[...new Set(walletTransactions.map(tx=>String(tx.source||'')).filter(Boolean))].sort();
+  const walletRows=walletGroups.length?walletGroups.map(group=>`<tr><td>${esc(group.label)}</td><td>${group.type}</td><td><span class="tag">Activity imported · ${group.count} records</span></td></tr>`).join(''):'<tr><td colspan="3" class="empty-state">No wallet or exchange activity has been imported yet.</td></tr>';
+  shell('Wallets',`<div class="grid stats"><section class="card"><span class="metric-label">Connected sources</span><strong class="metric">${walletGroups.length}</strong><span class="metric-note">Wallets and exchanges</span></section><section class="card"><span class="metric-label">Imported records</span><strong class="metric">${walletTransactions.length}</strong><span class="metric-note">Wallet and exchange activity</span></section></div>
+  <section class="card"><div class="section-heading"><div><span class="section-eyebrow">CONNECTED SOURCES</span><h2>Wallet and exchange registry</h2></div></div><div class="tablewrap"><table><thead><tr><th>NETWORK / ACCOUNT</th><th>TYPE</th><th>STATUS</th></tr></thead><tbody>${walletRows}</tbody></table></div></section>
+  <section class="card section"><div class="head"><div><span class="section-eyebrow">WALLET ACTIVITY</span><h2>Imported wallet transactions</h2><div class="small">Filter wallet and exchange activity.</div></div></div>
+  <div class="filter-grid"><label>Search<input id="walletSearch" placeholder="Asset, date, hash"></label><label>Asset<select id="walletAsset"><option value="">All assets</option>${assets.map(asset=>`<option value="${esc(asset)}">${esc(asset)}</option>`).join('')}</select></label><label>Type<select id="walletType"><option value="">All types</option>${types.map(type=>`<option value="${esc(type)}">${esc(type)}</option>`).join('')}</select></label><label>Category<select id="walletCategory"><option value="">All categories</option>${categories.map(category=>`<option value="${esc(category)}">${esc(category)}</option>`).join('')}</select></label><label>Source<select id="walletSource"><option value="">All sources</option>${sources.map(source=>`<option value="${esc(source)}">${esc(source.replace(/^(etherscan-|mempool-|solana-|exchange-)/,'').replace(/-/g,' '))}</option>`).join('')}</select></label><label>Review status<select id="walletStatus"><option value="">All statuses</option><option>Needs review</option><option>Reviewed</option></select></label><label>Reconciliation<select id="walletReconciliation"><option value="">All</option><option value="yes">Reconciled</option><option value="no">Not reconciled</option></select></label><label>From date<input id="walletFrom" type="date"></label><label>To date<input id="walletTo" type="date"></label></div>
+  <p id="walletActivitySummary" class="small" aria-live="polite"></p><div id="walletActivityTable">${table([...walletTransactions].sort((a,b)=>String(b.date).localeCompare(String(a.date))))}</div></section>`);
+  const updateWalletActivity=()=>{
+    const query=document.getElementById('walletSearch').value.trim().toLowerCase();
+    const asset=document.getElementById('walletAsset').value;
+    const type=document.getElementById('walletType').value;
+    const category=document.getElementById('walletCategory').value;
+    const source=document.getElementById('walletSource').value;
+    const status=document.getElementById('walletStatus').value;
+    const reconciliation=document.getElementById('walletReconciliation').value;
+    const from=document.getElementById('walletFrom').value;
+    const to=document.getElementById('walletTo').value;
+    const filtered=walletTransactions.filter(tx=>{
+      const haystack=[tx.asset,tx.type,transactionCategory(tx),tx.date,tx.txHash,tx.from,tx.to,tx.source].join(' ').toLowerCase();
+      return (!query||haystack.includes(query))&&
+        (!asset||String(tx.asset||'').toUpperCase()===asset)&&
+        (!type||tx.type===type)&&
+        (!category||transactionCategory(tx)===category)&&
+        (!source||tx.source===source)&&
+        (!status||tx.status===status)&&
+        (!reconciliation||(reconciliation==='yes'?tx.reconciled===true:tx.reconciled!==true))&&
+        (!from||String(tx.date||'')>=from)&&
+        (!to||String(tx.date||'')<=to);
+    }).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+    document.getElementById('walletActivityTable').innerHTML=table(filtered);
+    document.getElementById('walletActivitySummary').textContent=`Showing ${filtered.length} of ${walletTransactions.length} imported wallet and exchange transactions.`;
+  };
+  ['walletSearch','walletAsset','walletType','walletCategory','walletSource','walletStatus','walletReconciliation','walletFrom','walletTo'].forEach(id=>{
+    document.getElementById(id).addEventListener('input',updateWalletActivity);
+    document.getElementById(id).addEventListener('change',updateWalletActivity);
+  });
+  updateWalletActivity();
+}
+function importExport(){
+  const evmOptions=evmNetworks.map(network=>`<option value="${network.chainId}">${esc(network.name)}</option>`).join('');
+  shell('Import / Export',`<section class="card"><span class="section-eyebrow">EXCHANGE CSV IMPORT</span><h2>Import exchange activity</h2><p class="small">Import user-downloaded Coinbase, Binance, or Kraken CSV exports. Generic CSV supports date, asset, type, quantity, price, fee, and transaction ID columns.</p><div class="formgrid"><div class="field"><label for="exchangeProvider">Exchange / format</label><select id="exchangeProvider"><option value="coinbase">Coinbase transaction history</option><option value="binance">Binance account or trade history</option><option value="kraken">Kraken ledger export</option><option value="csv">Generic normalized CSV</option></select></div><div class="field"><label for="exchangeCsv">CSV file</label><input id="exchangeCsv" type="file" accept=".csv,text/csv"></div></div><div class="row"><button class="btn alt" onclick="importExchangeCSV()">Import exchange CSV</button><button class="btn alt" onclick="csv()">Export transactions CSV</button></div><p id="exchangeImportStatus" class="small" aria-live="polite"></p><div class="notice">Imports are marked Needs review. Conversions, trade legs, missing prices, and non-reporting-currency quotes need manual review. No exchange passwords or API keys are requested.</div></section>
+  <section class="card section"><span class="section-eyebrow">EVM WALLET SYNC</span><h2>Sync a public EVM wallet address</h2><p class="small">Read-only history lookup. Select a supported network before syncing.</p><div class="formgrid"><div class="field"><label for="evmNetwork">EVM network</label><select id="evmNetwork">${evmOptions}</select></div><div class="field"><label>Public EVM wallet address</label><input id="walletAddress" placeholder="0x..." autocomplete="off"></div><div class="field"><label>Etherscan API key</label><input id="etherscanKey" type="password" placeholder="Enter API key for this sync only" autocomplete="off"></div></div><div class="row"><button class="btn" onclick="syncEtherscan()">Sync selected EVM wallet</button><span id="syncStatus" class="small" style="align-self:center"></span></div><div class="notice">Never enter a seed phrase or private key. The API key is used for this sync only and cleared afterward. Imported records require review.</div></section>
+  <section class="card section"><span class="section-eyebrow">BITCOIN WALLET SYNC</span><h2>Sync a public Bitcoin address</h2><p class="small">Read-only address history through mempool.space. Up to 1,000 transactions are fetched; larger histories need multiple imports or an export.</p><div class="row"><label class="field">Public Bitcoin mainnet address<input id="bitcoinAddress" placeholder="bc1… or legacy address" autocomplete="off"></label><button class="btn" onclick="syncBitcoinAddress()">Sync Bitcoin address</button><span id="bitcoinSyncStatus" class="small" aria-live="polite"></span></div><div class="notice">No private key or seed phrase is used. Network fees and address-level movements may need allocation and classification review.</div></section>
+  <section class="card section"><span class="section-eyebrow">SOLANA WALLET SYNC</span><h2>Sync a public Solana address</h2><p class="small">Read-only public RPC lookup of up to the latest 100 confirmed transactions. SPL tokens are labeled by mint address where metadata is not available.</p><div class="row"><label class="field">Public Solana address<input id="solanaAddress" placeholder="Base58 public address" autocomplete="off"></label><button class="btn" onclick="syncSolanaAddress()">Sync Solana address</button><span id="solanaSyncStatus" class="small" aria-live="polite"></span></div><div class="notice">No private key or seed phrase is used. RPC availability and rate limits may vary; review token mints, fees, swaps, and transfers.</div></section>
+  <section class="card section"><span class="section-eyebrow">ETHERSCAN CSV</span><h2>Import Etherscan transaction CSV</h2><p class="small">Select the EVM network matching the export. New records are added to Transactions and marked for review.</p><div class="row"><input id="etherscanCsv" type="file" accept=".csv,text/csv"><button class="btn alt" onclick="importEtherscanCSV()">Import Etherscan CSV</button></div><div class="notice">Imported Etherscan values start unpriced. Review transaction types and values before using reports.</div></section>
+  <section class="card section"><span class="section-eyebrow">BACKUP</span><h2>Export or restore workspace</h2><p class="small">A JSON backup contains transactions, accounts, and workspace settings. Store it securely.</p><div class="row"><button class="btn alt" onclick="backup()">Download JSON backup</button><label class="btn alt">Restore JSON backup <input id="restore" type="file" accept=".json" hidden></label></div></section>`);
+  document.getElementById('restore').onchange=restoreBackup;
+}
+function pricing(){
+  const missing=db.transactions.filter(tx=>!(Number(tx.price)>0));
+  const priced=db.transactions.filter(tx=>Number(tx.price)>0);
+  const holdings=dashboardHoldings();
+  const rows=missing.length?[...missing].sort((a,b)=>String(b.date).localeCompare(String(a.date))).map(tx=>`<tr><td>${esc(tx.date)}</td><td><b>${esc(tx.asset)}</b></td><td>${esc(tx.type)}</td><td>${quantity(tx.qty)} ${esc(tx.asset)}</td><td><span class="tag pending">Needs price</span></td><td><button class="btn alt" onclick="editTransaction(${Number(tx.id)})">Review</button></td></tr>`).join(''):'<tr><td colspan="6" class="empty-state">All transactions have recorded positive prices.</td></tr>';
+  const liveRows=holdings.length?holdings.map(item=>{
+    const record=marketPriceFor(item.asset),value=record?money(record.price*item.qty):'Not fetched';
+    const updated=record?.lastUpdatedAt?new Date(record.lastUpdatedAt).toLocaleString():'—';
+    return `<tr><td><b>${esc(item.asset)}</b></td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${record?money(record.price):'—'}</td><td>${value}</td><td>${updated}</td></tr>`;
+  }).join(''):'<tr><td colspan="5" class="empty-state">No estimated holdings to value yet.</td></tr>';
+  const mappings={...defaultCoinGeckoIds,...(db.settings.coingeckoIds||{})};
+  const mappingText=Object.entries(mappings).map(([ticker,id])=>`${ticker}=${id}`).join('\n');
+  shell('Pricing',`<div class="grid stats"><section class="card"><span class="metric-label">Priced transactions</span><strong class="metric">${priced.length}</strong><span class="metric-note">${db.settings.currency} reporting currency</span></section><section class="card"><span class="metric-label">Missing prices</span><strong class="metric">${missing.length}</strong><span class="metric-note">Require manual or historical review</span></section></div>
+  <section class="card"><div class="head"><div><span class="section-eyebrow">MARKET VALUATION</span><h2>Live CoinGecko prices</h2><p class="small">Refreshes current prices for estimated net holdings in ${esc(db.settings.currency)}.</p></div><button class="btn" onclick="fetchLivePrices()">Refresh live prices</button></div><div class="row"><label class="field">CoinGecko Demo API key (optional for live quotes; used for historical access)<input id="coinGeckoApiKey" type="password" autocomplete="off" placeholder="Entered for this request only"></label></div><p id="livePriceStatus" class="small" aria-live="polite"></p><div class="tablewrap"><table><thead><tr><th>ASSET</th><th>EST. QUANTITY</th><th>UNIT PRICE</th><th>EST. VALUE</th><th>UPDATED</th></tr></thead><tbody>${liveRows}</tbody></table></div><div class="notice">Live prices are on-demand snapshots. Net quantities come from recorded activity and can omit unimported wallets, internal transfers, or other history.</div></section>
+  <section class="card section"><div class="section-heading"><div><span class="section-eyebrow">ASSET IDENTIFIERS</span><h2>CoinGecko ID mappings</h2><p class="small">Ticker symbols are ambiguous. Verify IDs against the intended asset before fetching or using prices.</p></div></div><form id="coinGeckoMappingForm"><div class="field"><label for="coinGeckoMappings">One mapping per line: TICKER=coin-gecko-id</label><textarea id="coinGeckoMappings" rows="6" spellcheck="false">${esc(mappingText)}</textarea></div><button class="btn alt" type="submit">Save CoinGecko IDs</button><span id="coinGeckoMappingStatus" class="small" aria-live="polite"></span></form><p class="small"><a href="https://www.coingecko.com/en/coins/" target="_blank" rel="noopener">Find a CoinGecko coin ID</a>. API keys are never saved in this browser.</p></section>
+  <section class="card section"><div class="head"><div><h2>Unpriced transactions</h2><div class="small">Fetch daily CoinGecko historical snapshots or enter reviewed prices in Transactions.</div></div><button class="btn alt" onclick="fetchMissingPrices()">Fetch missing historical prices</button></div><p id="priceStatus" class="small" aria-live="polite"></p><div class="tablewrap"><table><thead><tr><th>DATE</th><th>ASSET</th><th>TYPE</th><th>QUANTITY</th><th>STATUS</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><div class="notice">Historical prices are CoinGecko snapshots at 00:00 UTC for the requested date. Historical API access may require a CoinGecko Demo key and is limited by the account plan. Verify every fetched price, especially tokens with similar tickers.</div></section>`);
+  document.getElementById('coinGeckoMappingForm').onsubmit=e=>{e.preventDefault();saveCoinGeckoMappings()};
+}
+function assets(){
+  const holdings=dashboardHoldings();
+  const rows=holdings.length?holdings.map(item=>{const price=marketPriceFor(item.asset);return `<tr><td><b>${esc(item.asset)}</b></td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${esc(item.sources.join(', ')||'Manual / imported')}</td><td>${price?money(price.price*item.qty):'—'}</td><td><span class="tag">${item.activity} activity records</span></td></tr>`}).join(''):'<tr><td colspan="5" class="empty-state">No estimated balances from the current transaction history.</td></tr>';
+  shell('Assets',`<section class="card"><div class="section-heading"><div><span class="section-eyebrow">PORTFOLIO ASSETS</span><h2>Holdings overview</h2><p class="small">Net units estimated from recorded inflows and outflows.</p></div><a class="subtle-link" href="pricing.html">Manage prices →</a></div><div class="tablewrap"><table><thead><tr><th>ASSET</th><th>EST. QUANTITY</th><th>SOURCE</th><th>CURRENT VALUE (${esc(db.settings.currency)})</th><th>ACTIVITY</th></tr></thead><tbody>${rows}</tbody></table></div><p class="chart-footnote">Current values use the last fetched CoinGecko price. Transfers and unpriced history can make balances incomplete.</p></section>`);
+}
+function categories(){
+  const descriptions={
+    Trading:'Buys and sells',
+    'Wallet movement':'Deposits, withdrawals, and transfers',
+    Income:'Rewards and income activity',
+    'Operating expense':'Fees and transaction costs',
+    Other:'Other recorded activity'
+  };
+  const rows=transactionCategories.map(category=>{
+    const matching=db.transactions.filter(tx=>transactionCategory(tx)===category);
+    const reviewed=matching.filter(tx=>tx.status==='Reviewed').length;
+    const reconciled=matching.filter(tx=>tx.reconciled===true).length;
+    const pricedValue=matching.reduce((sum,tx)=>sum+(transactionPrice(tx)||0),0);
+    const unpriced=matching.filter(tx=>transactionPrice(tx)===null).length;
+    return `<tr><td><b>${esc(category)}</b></td><td>${esc(descriptions[category])}</td><td>${matching.length}</td><td>${reviewed} / ${matching.length}</td><td>${reconciled} / ${matching.length}</td><td>${unpriced}</td><td>${money(pricedValue)}</td></tr>`;
+  });
+  const needsReview=db.transactions.filter(tx=>tx.status!=='Reviewed').length;
+  const notReconciled=db.transactions.filter(tx=>tx.reconciled!==true).length;
+  const activeCategories=transactionCategories.filter(category=>db.transactions.some(tx=>transactionCategory(tx)===category)).length;
+  shell('Categories',`<div class="grid stats"><section class="card metric-card"><span class="metric-label">Categories in use</span><strong class="metric">${activeCategories}</strong><span class="metric-note">Of ${transactionCategories.length} available</span></section><section class="card metric-card"><span class="metric-label">Not reconciled</span><strong class="metric">${notReconciled}</strong><span class="metric-note">Transactions requiring reconciliation</span></section><section class="card metric-card"><span class="metric-label">Needs review</span><strong class="metric">${needsReview}</strong><span class="metric-note">Transactions not yet reviewed</span></section></div>
+  <section class="card"><div class="section-heading"><div><span class="section-eyebrow">ACTIVITY CLASSIFICATION</span><h2>Transaction categories</h2><p class="small">Categories can be assigned from the Transactions register. This view summarizes classifications, not asset balances.</p></div></div><div class="tablewrap"><table><thead><tr><th>CATEGORY</th><th>INCLUDES</th><th>RECORDS</th><th>REVIEWED</th><th>RECONCILED</th><th>UNPRICED</th><th>PRICED VALUE (${esc(db.settings.currency)})</th></tr></thead><tbody>${rows.join('')}</tbody></table></div></section>
+  <div class="notice">Categories are descriptive classifications and do not determine tax treatment. Confirm classifications and reconciliation against your records.</div>`);
+}
+function render(){
+  ({transactions,accounts,reports,journal,tax,settings,wallets,pricing,assets,categories,'import-export':importExport}[page]||dashboard)();
+  if(page==='index'&&location.hash){document.getElementById(location.hash.slice(1))?.scrollIntoView()}
+}
+ensureAccountingSchema();
+render();
