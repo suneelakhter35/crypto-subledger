@@ -1607,6 +1607,32 @@ dialog {
   box-shadow: 0 20px 60px var(--dialog-shadow-color);
 }
 
+.backup-validation-dialog {
+  max-height: 85vh;
+  overflow: auto;
+}
+
+.backup-validation-summary {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.integrity-findings {
+  display: grid;
+  gap: 7px;
+  padding-left: 22px;
+}
+
+.integrity-error {
+  color: var(--negative-ink);
+}
+
+.integrity-warning {
+  color: var(--warning-ink);
+}
+
 dialog::backdrop {
   background: var(--overlay);
   backdrop-filter: blur(3px);

@@ -1718,7 +1718,54 @@ function tax(){
 }
 function settings(){const unsupportedMethod=!costBasisMethods.includes(db.settings.method)?`<option selected disabled>${esc(db.settings.method)} (not supported by calculator)</option>`:'';shell('Settings',`<section class="card"><h2>Workspace configuration</h2><form id="prefs"><div class="field"><label>Organization</label><input name="org" value="${esc(db.settings.org)}" required></div><div class="formgrid"><div class="field"><label>Currency</label><select name="currency">${['USD','PKR','EUR','GBP','CAD','AUD'].map(c=>`<option ${c===db.settings.currency?'selected':''}>${c}</option>`)}</select></div><div class="field"><label>Cost-basis method</label><select name="method">${unsupportedMethod}${costBasisMethods.map(c=>`<option ${c===db.settings.method?'selected':''}>${c}</option>`).join('')}</select><span class="small">Available methods are FIFO, LIFO and Average Cost. Jurisdiction rules may restrict your choice.</span></div></div><div class="field"><label>Tax jurisdiction</label><input name="country" value="${esc(db.settings.country)}"></div><button class="btn">Save settings</button></form></section><section class="card section"><h2>Data controls</h2><p class="muted">To back up, restore, or transfer data, use Import / Export. Resetting transactions cannot be undone.</p><button class="btn warn" onclick="resetData()">Reset transactions</button></section>`);prefs.onsubmit=e=>{e.preventDefault();let f=new FormData(prefs);const method=f.get('method')||db.settings.method,methodChanged=method!==db.settings.method,taxYear=db.settings.taxYear;db.settings={org:f.get('org'),currency:f.get('currency'),method,country:f.get('country')};if(taxYear)db.settings.taxYear=taxYear;if(methodChanged)rebuildPostedSales();save();render()}}
 function backup(){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(db,null,2)],{type:'application/json'}));a.download='apna-subledger-backup.json';a.click()}
-function restoreBackup(e){let r=new FileReader();r.onload=()=>{try{let x=JSON.parse(r.result);if(!x.transactions||!x.accounts||!x.settings)throw 0;db=x;if(!Array.isArray(db.journalEntries))db.journalEntries=[];if(!Array.isArray(db.wallets))db.wallets=[];ensureAccountingSchema();save();render()}catch{alert('Invalid backup file')}};r.readAsText(e.target.files[0])}
+function restoreBackup(e){
+  const input=e.currentTarget;
+  const file=input.files?.[0];
+  if(!file)return;
+  const reader=new FileReader();
+  reader.onload=()=>{
+    let validation;
+    try{validation=SubledgerIntegrity.validateBackup(JSON.parse(reader.result))}
+    catch(error){validation={valid:false,errors:[`Could not read backup JSON: ${error.message}`],findings:[],legacy:false,candidate:null}}
+    showBackupValidation(validation);
+    input.value='';
+  };
+  reader.onerror=()=>showBackupValidation({valid:false,errors:['The selected backup file could not be read.'],findings:[],legacy:false,candidate:null});
+  reader.readAsText(file);
+}
+function showBackupValidation(validation){
+  document.getElementById('backupValidationDialog')?.remove();
+  const errors=validation.errors.map(message=>`<li class="integrity-error">${esc(message)}</li>`).join('');
+  const findings=validation.findings.map(item=>`<li class="integrity-${esc(item.severity)}"><b>${esc(item.code)}</b> — ${esc(item.message)}</li>`).join('');
+  const summary=validation.valid
+    ?`<p class="backup-validation-summary"><b>Backup structure is valid.</b> ${validation.legacy?'Legacy format detected; missing wallets/journal arrays will default to empty in the restore candidate.':'Current workspace arrays are present.'} Candidate contains ${validation.candidate.transactions.length} transaction rows, ${validation.candidate.accounts.length} accounts, ${validation.candidate.wallets.length} wallets, and ${validation.candidate.journalEntries.length} journal entries. ${validation.findings.length?`${validation.findings.length} integrity finding(s) need review.`:'No integrity findings.'}</p>`
+    :'<p class="backup-validation-summary integrity-error"><b>Backup cannot be restored.</b> Resolve the structural validation errors and choose the file again.</p>';
+  document.body.insertAdjacentHTML('beforeend',`<dialog id="backupValidationDialog" class="backup-validation-dialog" aria-labelledby="backupValidationTitle"><h2 id="backupValidationTitle">Backup validation preview</h2>${summary}${errors?`<h3>Validation errors</h3><ul class="integrity-findings">${errors}</ul>`:''}${findings?`<h3>Integrity findings</h3><ul class="integrity-findings">${findings}</ul>`:'<p class="small">No integrity findings were reported.</p>'}<p class="small">The current workspace remains unchanged until you choose Restore backup. Findings are not automatically repaired.</p><div class="actions"><button type="button" class="btn alt" onclick="document.getElementById('backupValidationDialog').close()">Cancel</button>${validation.valid?'<button type="button" class="btn warn" id="confirmBackupRestore">Restore backup</button>':''}</div></dialog>`);
+  const dialog=document.getElementById('backupValidationDialog');
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.showModal();
+  if(validation.valid)document.getElementById('confirmBackupRestore').onclick=()=>{
+    const previous=db;
+    try{
+      db=validation.candidate;
+      save();
+      dialog.close();dialog.remove();render();
+    }catch(error){
+      db=previous;
+      const message=document.createElement('p');message.className='integrity-error';message.textContent=`Restore was not saved: ${error.message}. The current workspace is still active.`;
+      dialog.querySelector('.actions').before(message);
+    }
+  };
+}
+function checkWorkspaceIntegrity(){
+  const findings=SubledgerIntegrity.inspectWorkspace(db);
+  document.getElementById('workspaceIntegrityDialog')?.remove();
+  const list=findings.map(item=>`<li class="integrity-${esc(item.severity)}"><b>${esc(item.code)}</b> — ${esc(item.message)}</li>`).join('');
+  document.body.insertAdjacentHTML('beforeend',`<dialog id="workspaceIntegrityDialog" class="backup-validation-dialog" aria-labelledby="workspaceIntegrityTitle"><h2 id="workspaceIntegrityTitle">Workspace integrity check</h2><p class="backup-validation-summary">${findings.length?`${findings.length} finding(s) reported. This check is read-only; no records were changed.`:'No integrity findings. This check is read-only; no records were changed.'}</p>${list?`<ul class="integrity-findings">${list}</ul>`:'<p class="small">No duplicate IDs or source keys, missing journal references, or unbalanced journal entries were found.</p>'}<div class="actions"><button type="button" class="btn alt" onclick="document.getElementById('workspaceIntegrityDialog').close()">Close</button></div></dialog>`);
+  const dialog=document.getElementById('workspaceIntegrityDialog');
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.showModal();
+}
 function resetData(){if(confirm('Clear all transactions and journal entries?')){db.transactions=[];db.journalEntries=[];save();render()}}
 function walletProfileNetwork(wallet){
   return evmNetworks.find(item=>item.id===wallet.network)||({bitcoin:{name:'Bitcoin',nativeAsset:'BTC'},solana:{name:'Solana',nativeAsset:'SOL'}}[wallet.network]||null);
@@ -1985,7 +2032,7 @@ function importExport(){
     <section class="import-network"><h3>Bitcoin</h3><p class="small">Reads up to 1,000 transactions from mempool.space.</p><div class="field"><label for="bitcoinAddress">Public Bitcoin address</label><input id="bitcoinAddress" placeholder="bc1... or legacy address" autocomplete="off"></div><button class="btn" onclick="syncBitcoinAddress()">Sync Bitcoin</button><span id="bitcoinSyncStatus" class="small" aria-live="polite"></span></section>
     <section class="import-network"><h3>Solana</h3><p class="small">Fetches paginated confirmed history from public RPC. Older history may be unavailable from the provider.</p><div class="field"><label for="solanaAddress">Public Solana address</label><input id="solanaAddress" placeholder="Base58 public address" autocomplete="off"></div><button class="btn" onclick="syncSolanaAddress()">Sync Solana</button><span id="solanaSyncStatus" class="small" aria-live="polite"></span></section>
   </div><p class="small import-help">Syncing is read-only. EVM sync asks for an Etherscan API key each time; it is not saved. Imported activity and classifications still need review.</p></details>
-  <section class="card section"><h2>Export or restore data</h2><p class="small">Download a transaction CSV, save a full workspace backup, or restore from a backup file.</p><div class="import-export-actions"><div><strong>Transactions</strong><span class="small">Export transaction rows as CSV.</span><button class="btn alt" onclick="csv()">Export transactions CSV</button></div><div><strong>Full workspace</strong><span class="small">Includes transactions, wallets, accounts and settings.</span><div class="row"><button class="btn alt" onclick="backup()">Download backup</button><label class="btn alt import-restore">Restore backup<input id="restore" type="file" accept=".json" hidden></label></div></div></div></section>`);
+  <section class="card section"><h2>Export or restore data</h2><p class="small">Download a transaction CSV, save a full workspace backup, or restore from a backup file.</p><div class="import-export-actions"><div><strong>Transactions</strong><span class="small">Export transaction rows as CSV.</span><button class="btn alt" onclick="csv()">Export transactions CSV</button></div><div><strong>Full workspace</strong><span class="small">Includes transactions, wallets, accounts and settings.</span><div class="row"><button class="btn alt" onclick="backup()">Download backup</button><label class="btn alt import-restore">Choose backup<input id="restore" type="file" accept=".json" hidden></label></div><p class="small" id="restoreStatus" aria-live="polite">A validation preview appears before any restore is applied.</p></div></div></section><section class="card section"><h2>Data integrity</h2><p class="small">Check for duplicate transaction identifiers, repeated import keys, missing journal references, and unbalanced entries. The check is read-only.</p><button class="btn alt" type="button" onclick="checkWorkspaceIntegrity()">Check workspace integrity</button></section>`);
   [document.querySelectorAll('.import-flow'),document.querySelectorAll('.import-subflow')].forEach(group=>{
     const panels=[...group];
     panels.forEach(panel=>panel.addEventListener('toggle',()=>{
