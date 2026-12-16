@@ -1,0 +1,35 @@
+APNA SUBLEDGER — RELIABILITY UPDATE 1.0.1
+
+WHAT CHANGED
+- Reliable Etherscan pagination for native, internal, and ERC-20 history.
+- Fetch-before-save behavior to avoid partial import batches on request failure.
+- Improved event-level deduplication using transaction hash + log index / trace ID.
+- Safer hashless CSV duplicate fingerprints.
+- Preserve raw base-unit values and event metadata for audit.
+- Attach gas fees only to outgoing top-level native transactions.
+- Fresh browser installations no longer start with illustrative demo transactions.
+
+INSTALL
+1. Close the browser tab showing Apna SubLedger.
+2. Extract this ZIP.
+3. Open the extracted crypto-subledger-web/assets folder.
+4. Copy its app.js file.
+5. In your original project, replace ONLY:
+   crypto-subledger-web/assets/app.js
+6. Do not replace index.html, other HTML files, style.css, or your browser data.
+7. Reopen index.html and test the wallet sync.
+
+BACKUP / SAFETY
+- Keep your downloaded JSON data backup and original source ZIP.
+- This package does not contain your browser's localStorage transactions.
+- Existing browser localStorage is not deleted by this update.
+- Test with a small wallet and compare imported transaction counts with Etherscan.
+- Do not enter a seed phrase or private key.
+- API key is used by the browser to call Etherscan directly.
+
+LIMITATIONS
+- Ethereum mainnet only (chain ID 1).
+- Maximum 100 pages per endpoint per sync.
+- Records remain Needs review; no automatic journal posting.
+- This is not yet production-grade accounting or tax software.
+- Browser localStorage remains the data store; keep secure backups.
