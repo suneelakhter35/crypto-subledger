@@ -32,6 +32,7 @@
       SHIB: ['0x95ad61b0a150d79219dcf64e1e6cc01f0b64c4ce'],
       PEPE: ['0x6982508145454ce325ddbe47a25d4ec3d2311933'],
       STETH: ['0xae7ab96520de3a18e5e111b5eaab095312d7fe84'],
+      PYUSD: ['0x6c3ea9036406852006290770bedfcaba0e23a0e8'],
       ETH: []
     },
     8453: {
@@ -270,6 +271,7 @@
     const records = [];
     const stats = { failed: 0, zeroValue: 0, invalid: 0, hiddenSkipped: 0, nft: 0 };
     const zeroValueByContract = {};
+    const poisoning = [];
     const failedHashes = new Set();
     const feeByHash = {};
     const base = {
@@ -364,6 +366,11 @@
       if (qty === 0) {
         stats.zeroValue++;
         zeroValueByContract[contract] = (zeroValueByContract[contract] || 0) + 1;
+        // Zero-value transfer: an address-poisoning attempt. Keep who planted which look-alike address.
+        if (poisoning.length < 1000) {
+          const when = dateParts(row.timeStamp);
+          poisoning.push({ hash, date: when.date, time: when.time, contract, symbol: symbolRaw || symbol, from, to, counterparty: outgoing ? to : from, direction: outgoing ? 'out' : 'in', official: isOfficialContract(network.chainId, contract) });
+        }
         return;
       }
       if (hidden.has(contract)) { stats.hiddenSkipped++; return; }
@@ -420,7 +427,7 @@
 
     records.sort((a, b) => String(a.time).localeCompare(String(b.time)) || Number(a.blockNumber) - Number(b.blockNumber));
     const lastBlock = records.reduce((max, record) => Math.max(max, Number(record.blockNumber) || 0), 0);
-    return { records, stats, zeroValueByContract, failedHashes: [...failedHashes], feeByHash, lastBlock, network };
+    return { records, stats, zeroValueByContract, poisoning, failedHashes: [...failedHashes], feeByHash, lastBlock, network };
   }
 
   // ---- Balances -----------------------------------------------------------
@@ -605,6 +612,17 @@
     return Object.values(table).some(list => list.includes(lower(contract)));
   }
 
+  // Hashes of transactions this wallet itself signed (it paid the gas).
+  function walletSentHashes(transactions, address, chainId) {
+    const network = networkByChain(chainId);
+    const wallet = lower(address);
+    const sent = new Set();
+    for (const tx of transactions) {
+      if (belongsToWallet(tx, address, network) && !tx.tokenContract && lower(tx.from) === wallet && tx.txHash) sent.add(lower(tx.txHash));
+    }
+    return sent;
+  }
+
   // Zero-value transfers are NOT a fake-token signal: address poisoners call the
   // real USDC/USDT contracts with amount 0. They are counted at sync time instead.
   // Spoofed transfers are: a fake token emits "sent from your wallet" events inside
@@ -615,27 +633,24 @@
     const trusted = new Set((options.trustedContracts || []).map(lower));
     const priced = options.isPriced || (() => false);
     const tokens = new Map();
-    const sentHashes = new Set();
+    const sentHashes = walletSentHashes(transactions, address, chainId);
     for (const tx of transactions) {
       if (!belongsToWallet(tx, address, network)) continue;
-      if (!tx.tokenContract && lower(tx.from) === wallet && tx.txHash) sentHashes.add(lower(tx.txHash));
       if (!tx.tokenContract) continue;
       const contract = lower(tx.tokenContract);
-      if (!tokens.has(contract)) tokens.set(contract, { contract, symbol: String(tx.tokenSymbolRaw || tx.asset || ''), name: String(tx.tokenName || ''), records: [], incoming: 0, outgoing: 0, spoofed: 0, nft: Boolean(tx.nft) });
+      if (!tokens.has(contract)) tokens.set(contract, { contract, symbol: String(tx.tokenSymbolRaw || tx.asset || ''), name: String(tx.tokenName || ''), records: [], incoming: 0, outgoing: 0, spoofedIds: [], nft: Boolean(tx.nft) });
       const token = tokens.get(contract);
       token.records.push(tx);
       if (lower(tx.type) === 'deposit') token.incoming++;
       if (lower(tx.type) === 'withdrawal' || lower(tx.type) === 'sell') {
         token.outgoing++;
-        if (tx.txHash && !sentHashes.has(lower(tx.txHash))) token.spoofedCandidates = (token.spoofedCandidates || []).concat(lower(tx.txHash));
+        if (tx.txHash && sentHashes.size && !sentHashes.has(lower(tx.txHash))) token.spoofedIds.push(tx.id);
       }
     }
     const results = [];
     for (const token of tokens.values()) {
       if (trusted.has(token.contract) || isOfficialContract(chainId, token.contract)) continue;
-      // Re-check after all native rows are known (transactions are not sorted by kind).
-      token.spoofed = (token.spoofedCandidates || []).filter(hash => !sentHashes.has(hash)).length;
-      delete token.spoofedCandidates;
+      token.spoofed = token.spoofedIds.length;
       const strong = [], weak = [];
       const text = `${token.symbol} ${token.name}`;
       const symbol = token.symbol.toUpperCase();
@@ -658,6 +673,6 @@
     networkByChain, parseAddressInput, toDecimalString, friendlyError,
     callEtherscan, fetchDataset, fetchHistory, normalizeHistory,
     softwareBalances, compareBalances, diagnose, projectAfterFixes, residualCauses,
-    fakeTokenCandidates, isOfficialContract, assetKey, belongsToWallet
+    fakeTokenCandidates, isOfficialContract, walletSentHashes, assetKey, belongsToWallet
   };
 });
