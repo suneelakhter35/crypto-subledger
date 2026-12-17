@@ -12,7 +12,15 @@ alembic upgrade head
 uvicorn app.main:app --reload
 ```
 
-For tests, run `pytest -q`. The ledger API tests use an isolated in-memory SQLite database.
+For tests, run `pytest -q`. By default they use an in-memory SQLite database. Two
+optional variables point them at real databases, each of which must be dedicated to tests:
+
+- `TEST_DATABASE_URL`: run the whole suite against this database (for example
+  PostgreSQL). Every test creates and drops all tables.
+- `MIGRATION_TEST_DATABASE_URL`: run the Alembic migrations up and down from scratch,
+  checking the `entry_date` backfill and the audit-log triggers.
+
+The row-lock tests only run on PostgreSQL. CI runs the suite on both SQLite and PostgreSQL 16.
 
 ## Authentication
 Every route except `/health`, `/` and `/auth/register|login` needs an
