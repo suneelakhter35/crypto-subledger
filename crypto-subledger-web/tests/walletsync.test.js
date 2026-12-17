@@ -1,0 +1,176 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const ws = require('../assets/walletsync.js');
+
+const WALLET = '0x1111111111111111111111111111111111111111';
+const OTHER = '0x2222222222222222222222222222222222222222';
+const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+const FAKE_USDT = '0x9999999999999999999999999999999999999999';
+const ETH = n => (BigInt(Math.round(n * 1e6)) * 10n ** 12n).toString();
+
+function history() {
+  return {
+    txlist: [
+      { hash: '0xa1', blockNumber: '100', timeStamp: '1700000000', from: OTHER, to: WALLET, value: ETH(2), gasUsed: '21000', gasPrice: '1000000000', isError: '0' },
+      { hash: '0xa2', blockNumber: '101', timeStamp: '1700000100', from: WALLET, to: OTHER, value: ETH(0.5), gasUsed: '21000', gasPrice: '1000000000', isError: '0' },
+      // Failed: no value moves, gas is still paid.
+      { hash: '0xa3', blockNumber: '102', timeStamp: '1700000200', from: WALLET, to: OTHER, value: ETH(1), gasUsed: '30000', gasPrice: '1000000000', isError: '1' },
+      // Token transfer call: zero native value, gas paid.
+      { hash: '0xa4', blockNumber: '103', timeStamp: '1700000300', from: WALLET, to: USDC, value: '0', gasUsed: '50000', gasPrice: '1000000000', isError: '0', functionName: 'transfer(address,uint256)' }
+    ],
+    txlistinternal: [
+      { hash: '0xb1', blockNumber: '104', timeStamp: '1700000400', from: OTHER, to: WALLET, value: ETH(0.25), isError: '0', traceId: '0_1' }
+    ],
+    tokentx: [
+      { hash: '0xc1', blockNumber: '99', timeStamp: '1699999000', from: OTHER, to: WALLET, value: '100000000', tokenDecimal: '6', tokenSymbol: 'USDC', tokenName: 'USD Coin', contractAddress: USDC, logIndex: '3' },
+      { hash: '0xa4', blockNumber: '103', timeStamp: '1700000300', from: WALLET, to: OTHER, value: '40000000', tokenDecimal: '6', tokenSymbol: 'USDC', tokenName: 'USD Coin', contractAddress: USDC, logIndex: '7' },
+      { hash: '0xd1', blockNumber: '105', timeStamp: '1700000500', from: OTHER, to: WALLET, value: '5000000', tokenDecimal: '6', tokenSymbol: 'USDT', tokenName: 'Visit usdt-claim.com', contractAddress: FAKE_USDT, logIndex: '1' },
+      { hash: '0xd2', blockNumber: '106', timeStamp: '1700000600', from: WALLET, to: OTHER, value: '0', tokenDecimal: '6', tokenSymbol: 'USDT', tokenName: 'Tether', contractAddress: FAKE_USDT, logIndex: '2' }
+    ],
+    tokennfttx: [
+      { hash: '0xe1', blockNumber: '107', timeStamp: '1700000700', from: OTHER, to: WALLET, tokenID: '42', tokenSymbol: 'PUNK', tokenName: 'Punk', contractAddress: '0x5555555555555555555555555555555555555555', logIndex: '0' }
+    ],
+    token1155tx: [],
+    txsBeaconWithdrawal: [
+      { withdrawalIndex: '9', validatorIndex: '77', address: WALLET, amount: '32000000', blockNumber: '108', timestamp: '1700000800' }
+    ],
+    getminedblocks: []
+  };
+}
+
+const normalized = () => ws.normalizeHistory(history(), { address: WALLET, chainId: 1 });
+
+test('parses an address or an explorer link and detects the network', () => {
+  assert.deepEqual(ws.parseAddressInput(` ${WALLET} `).address, WALLET);
+  const base = ws.parseAddressInput(`https://basescan.org/address/${WALLET}#tokentxns`);
+  assert.equal(base.address, WALLET);
+  assert.equal(base.network.id, 'base');
+  assert.equal(ws.parseAddressInput(`https://etherscan.io/address/${WALLET}`).network.chainId, 1);
+  assert.equal(ws.parseAddressInput('not an address').address, '');
+});
+
+test('converts base units exactly', () => {
+  assert.equal(ws.toDecimalString('1000000000000000001', 18), '1.000000000000000001');
+  assert.equal(ws.toDecimalString('100000000', 6), '100');
+  assert.equal(ws.toDecimalString('5', 0), '5');
+  assert.throws(() => ws.toDecimalString('-1', 18));
+});
+
+test('books failed transactions as gas only and skips zero-value token transfers', () => {
+  const { records, stats, zeroValueByContract, failedHashes } = normalized();
+  const failed = records.filter(record => record.txHash === '0xa3');
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].type, 'Fee');
+  assert.equal(failed[0].qty, 0.00003);
+  assert.deepEqual(failedHashes, ['0xa3']);
+  assert.equal(stats.zeroValue, 1);
+  assert.equal(zeroValueByContract[FAKE_USDT], 1);
+  const gasOnly = records.find(record => record.txHash === '0xa4' && record.type === 'Fee');
+  assert.equal(gasOnly.qty, 0.00005);
+});
+
+test('pulls internal, NFT and staking withdrawal records with full detail', () => {
+  const { records } = normalized();
+  const internal = records.find(record => record.eventKind === 'internal');
+  assert.equal(internal.type, 'Deposit');
+  assert.equal(internal.qty, 0.25);
+  const nft = records.find(record => record.eventKind === 'erc721');
+  assert.equal(nft.tokenId, '42');
+  assert.equal(nft.nft, true);
+  const beacon = records.find(record => record.eventKind === 'beacon');
+  assert.equal(beacon.qty, 0.032);
+  const sent = records.find(record => record.txHash === '0xa2');
+  assert.equal(sent.type, 'Withdrawal');
+  assert.equal(sent.fee, 0.000021);
+  assert.equal(sent.explorerUrl, 'https://etherscan.io/tx/0xa2');
+  assert.ok(sent.time.startsWith('2023-11-14T'));
+});
+
+test('software balance matches the chain after a clean sync', () => {
+  const { records } = normalized();
+  const balances = ws.softwareBalances(records, WALLET, 1);
+  const expectedEth = 2 - 0.5 - 0.000021 - 0.00003 - 0.00005 + 0.25 + 0.032;
+  assert.ok(Math.abs(balances.native.qty - expectedEth) < 1e-12);
+  assert.equal(balances[USDC].qty, 60);
+  assert.equal(Object.values(balances).some(entry => entry.asset === 'PUNK'), false);
+  const rows = ws.compareBalances(balances, { native: { qty: expectedEth }, [USDC]: { qty: 60 } });
+  assert.equal(rows.find(row => row.key === 'native').status, 'match');
+  assert.equal(rows.find(row => row.key === USDC).status, 'match');
+});
+
+test('diagnoses duplicates, failed transfers, edits, missing and manual records', () => {
+  const fetched = normalized();
+  let id = 1;
+  const synced = fetched.records.filter(record => record.txHash !== '0xb1').map(record => ({ ...record, id: id++ }));
+  // Old sync booked the failed transaction as a real withdrawal.
+  synced.push({ ...fetched.records.find(r => r.txHash === '0xa2'), id: id++, txHash: '0xa3', qty: 1, sourceKey: 'etherscan-ethereum-native:0xa3:0:ETH' });
+  // CSV import of the same USDC deposit.
+  synced.push({ id: id++, txHash: '0xc1', asset: 'USDC', type: 'Transfer', qty: 100, wallet: WALLET, chainId: 1, network: 'Ethereum mainnet', source: 'etherscan-csv-ethereum', sourceKey: 'etherscan-csv-ethereum:0xc1:row:USDC' });
+  // Someone edited a quantity.
+  const edited = synced.find(record => record.txHash === '0xa1');
+  edited.qty = 3;
+  // Manual entry with no chain match.
+  synced.push({ id: id++, asset: 'ETH', type: 'Deposit', qty: 1, wallet: WALLET, chainId: 1, network: 'Ethereum mainnet', source: 'manual', sourceKey: 'manual:1' });
+
+  const causes = ws.diagnose(synced, fetched, WALLET, 1);
+  const byCode = Object.fromEntries(causes.map(cause => [cause.code, cause]));
+  assert.equal(byCode.duplicate.records.length, 1);
+  assert.equal(byCode.duplicate.records[0].source, 'etherscan-csv-ethereum');
+  assert.equal(byCode.failed.records.length, 1);
+  assert.equal(byCode.mismatch.corrections[0].chain.qty, 2);
+  assert.equal(byCode.missing.records.length, 1);
+  assert.equal(byCode.missing.records[0].txHash, '0xb1');
+  assert.equal(byCode.unmatched.records.length, 1);
+  assert.equal(byCode.unmatched.optional, true);
+
+  const projected = ws.projectAfterFixes(synced, causes, WALLET, 1);
+  const truth = ws.softwareBalances(fetched.records, WALLET, 1);
+  // Manual record is optional, so it still counts until the user removes it.
+  assert.ok(Math.abs(projected.native.qty - (truth.native.qty + 1)) < 1e-12);
+  assert.equal(projected[USDC].qty, truth[USDC].qty);
+});
+
+test('flags fake tokens with reasons and leaves the real ones alone', () => {
+  const fetched = normalized();
+  const candidates = ws.fakeTokenCandidates(fetched.records, WALLET, 1, { zeroValueByContract: fetched.zeroValueByContract });
+  assert.equal(candidates.length, 1);
+  const fake = candidates[0];
+  assert.equal(fake.contract, FAKE_USDT);
+  assert.equal(fake.verdict, 'likely');
+  assert.ok(fake.reasons.some(reason => reason.includes('official USDT')));
+  assert.ok(fake.reasons.some(reason => reason.includes('website')));
+  assert.ok(fake.reasons.some(reason => reason.includes('zero-value')));
+  assert.equal(ws.fakeTokenCandidates(fetched.records, WALLET, 1, { trustedContracts: [FAKE_USDT] }).length, 0);
+  const hidden = ws.normalizeHistory(history(), { address: WALLET, chainId: 1, hiddenContracts: [FAKE_USDT] });
+  assert.equal(hidden.records.some(record => record.tokenContract === FAKE_USDT), false);
+  assert.equal(hidden.stats.hiddenSkipped, 1);
+});
+
+test('fetches past the 10,000-row window by sliding the start block', async () => {
+  const calls = [];
+  const rows = Array.from({ length: 2500 }, (_, index) => ({ hash: `0x${index.toString(16)}`, blockNumber: String(1000 + Math.floor(index / 2)), from: OTHER, to: WALLET, value: '1' }));
+  const fetchJson = async url => {
+    const params = new URL(url).searchParams;
+    calls.push(Object.fromEntries(params));
+    const start = Number(params.get('startblock'));
+    const page = Number(params.get('page'));
+    const result = rows.filter(row => Number(row.blockNumber) >= start).slice((page - 1) * 1000, page * 1000);
+    return result.length ? { status: '1', message: 'OK', result } : { status: '0', message: 'No transactions found', result: [] };
+  };
+  const result = await ws.fetchDataset({ action: 'txlist', label: 'Normal transactions' }, { address: WALLET, chainId: 1, key: 'k', fetchJson, sleep: async () => {} });
+  assert.equal(result.length, 2500);
+  assert.ok(calls.every(call => Number(call.page) === 1));
+  assert.ok(calls.length >= 3);
+});
+
+test('retries rate limits and explains key and plan errors', async () => {
+  let attempts = 0;
+  const fetchJson = async () => (++attempts < 2 ? { status: '0', message: 'NOTOK', result: 'Max calls per sec rate limit reached (5/sec)' } : { status: '1', message: 'OK', result: [] });
+  const rows = await ws.callEtherscan({ action: 'txlist' }, { fetchJson, sleep: async () => {} });
+  assert.deepEqual(rows, []);
+  assert.equal(attempts, 2);
+  await assert.rejects(ws.callEtherscan({}, { fetchJson: async () => ({ status: '0', message: 'NOTOK', result: 'Invalid API Key' }), sleep: async () => {} }), /rejected the API key/);
+  await assert.rejects(ws.callEtherscan({}, { network: ws.networkByChain(8453), fetchJson: async () => ({ status: '0', message: 'NOTOK', result: 'Free API access is not supported for this chain. Please upgrade your api plan for full chain coverage.' }), sleep: async () => {} }), /Base needs a paid Etherscan API plan/);
+});

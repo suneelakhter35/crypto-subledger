@@ -4,7 +4,8 @@ No Docker required. Open index.html in Chrome/Edge, or use VS Code + optional Li
 PAGES
 - Dashboard and Transactions
 - Wallets, Pricing, Assets, and Categories
-- Import / Export (exchange and Etherscan CSV import, multi-network EVM, Bitcoin and Solana sync, CSV export, JSON backup/restore)
+- Wallet Sync (pull a wallet's full history from the block explorer, compare balances, fix differences, remove fake tokens; Bitcoin and Solana sync)
+- Import / Export (exchange and Etherscan CSV import, CSV export, JSON backup/restore)
 - Reports, General Ledger, Crypto Tax, Chart of Accounts, and Settings
 
 EXCHANGE CSV IMPORT
@@ -21,15 +22,33 @@ ETHERSCAN CSV IMPORT
 3. In Apna SubLedger > Import / Export, select the network, choose the CSV and click Import Etherscan CSV.
 4. Review imported records. Imported unit prices are set to zero until you fetch historical prices or enter them manually.
 
-PUBLIC WALLET SYNC
-1. Create an Etherscan API key in your Etherscan account's API Dashboard.
-2. Open Import / Export, choose an EVM network, and enter your public EVM address and API key.
-3. Click Sync selected EVM wallet and review imported records.
+WALLET SYNC (sidebar > Wallet Sync)
+Step 1 - Sync a wallet
+1. Copy the wallet address from Etherscan (or copy the whole address page link; the network is detected from the link, e.g. basescan.org selects Base).
+2. Paste it, choose the network if needed, paste your Etherscan API key and press Sync wallet.
+3. The app reads every dataset a subledger needs from the explorer: normal transactions (gas fee, method, nonce, block), internal contract transfers, ERC-20 transfers (contract, token name, exact decimals), ERC-721 and ERC-1155 NFTs (token ID), and on Ethereum staking withdrawals and mined blocks.
+4. Failed transactions are booked as gas only (no funds moved). Zero-value token transfers (address poisoning) are ignored. History beyond Etherscan's 10,000-row limit is read in block windows. Nothing is saved until every page has loaded, so a failed request never leaves a partial sync. Re-syncing never creates duplicates.
+5. A wallet profile is created for the address, and balances are checked automatically after the sync.
 
-EVM history is read from the Etherscan API V2 endpoint for Ethereum, Base, Arbitrum One, Optimism, Polygon PoS, BNB Smart Chain, or Avalanche C-Chain. It paginates through normal transactions, internal transactions and ERC-20 transfer events until the provider returns no more records. No token ticker or contract is needed to sync ERC-20 activity. API rate limits and provider availability apply.
-Wallet source counts distinguish normal transaction hashes from internal transfers and ERC-20 events. The total imported records can exceed the block explorer's normal-transaction count because a single on-chain transaction may contain multiple transfer events.
-Bitcoin sync uses public address history from mempool.space and stops at 1,000 transactions. Solana sync paginates confirmed signatures returned by the public mainnet RPC and loads available transaction details; RPC retention, availability and rate limits may prevent older history from being returned. SPL token assets are labeled by mint address.
-For all syncs, use public addresses only. No wallet signing or private-key operations are performed.
+Step 2 - Compare balances
+Shows, for the network coin and every token, the balance in the software, the live on-chain balance, and the difference (on-chain minus software). Suspected fake tokens are not checked.
+
+Step 3 - Fix differences
+Find causes re-reads the full history and compares it with the software record by record:
+- Duplicate records (for example an Etherscan CSV import plus an API sync): extra copies are removed.
+- Failed transactions booked as transfers: removed, and the gas fee is booked instead.
+- Quantity, fee or direction edited away from the chain: on-chain values are restored.
+- Missing on-chain records: added for review.
+- Synced records the chain no longer returns: removed.
+- Manual or CSV records with no on-chain match: listed for you to tick and remove; never removed automatically.
+Fix all applies every fix except the manual-record one. When every record matches but a balance still differs (rebasing tokens such as stETH, L1 data fees on Base/Optimism, pending transactions), you can post a balance adjustment with a reason. Every change reverses posted journal entries for audit.
+
+Step 4 - Remove fake tokens
+Tokens are flagged with the reasons shown: a website or bait words in the name, look-alike characters, using a major token's symbol (USDT, USDC, WETH...) from a contract that is not the official one, zero-value transfers, or only ever received with no market price. "Likely fake" tokens are pre-selected. Removed tokens are hidden from later syncs and balance checks and can be restored; "Not fake" stops a token being flagged again. Likely-fake tokens are also skipped by automatic pricing.
+
+Etherscan API V2 is used for Ethereum, Base, Arbitrum One, Optimism, Polygon PoS, BNB Smart Chain and Avalanche C-Chain. A free key covers Ethereum, Arbitrum and Polygon; some networks need a paid Etherscan plan, and the app says so when that is the case. The key is kept in memory only while the Wallet Sync page is open and is never saved.
+Bitcoin sync uses public address history from mempool.space and stops at 1,000 transactions. Solana sync paginates confirmed signatures returned by the public mainnet RPC; older history may be unavailable. Both are under "Bitcoin and Solana" on the Wallet Sync page.
+Use public addresses only. No wallet signing or private-key operations are performed.
 
 TRANSACTION FILTERS
 In Transactions, use Wallet address to filter records by the saved wallet, sender, or recipient address. Full or partial, case-insensitive matches combine with the other filters.
@@ -69,7 +88,7 @@ DATA / ACCOUNTING LIMITATIONS
 - Imported transactions are stored in this browser's localStorage.
 - Imports are deduplicated by transaction/source identifiers where available.
 - Imported transaction values may be missing or denominated in a quote currency other than the reporting currency. Binance pricing runs automatically for missing prices after import/sync; review every imported and fetched value before financial or tax use.
-- EVM sync imports native, internal, and ERC-20 activity. Bitcoin sync summarizes address-level net movements. Solana sync checks recent native and SPL balance changes; token symbols, swaps, NFTs, DeFi activity, bridge matching, and full semantic decoding are not implemented.
+- EVM sync imports native, internal, ERC-20, NFT, staking-withdrawal and mined-block activity; NFTs are recorded but not valued or balance-checked. Bitcoin sync summarizes address-level net movements. Solana sync checks recent native and SPL balance changes; token symbols, swaps, NFTs, DeFi activity, bridge matching, and full semantic decoding are not implemented.
 - Exchange CSV layouts vary by export. Imported trade/conversion legs are not automatically paired, and CSV imports do not replace reconciliation against the exchange's official account statement.
 - Crypto Tax matches explicitly recorded Sell transactions to Buy, Reward and Deposit lots using the selected method. Deposits have unknown basis unless entered as a Buy or Reward or matched to a qualifying wallet transfer. Same-hash transfers between recorded accounts can carry lots forward; unmatched withdrawals/transfers and crypto-paid fee dispositions need review.
 - Use Edit in the Transactions register to correct imported classifications and enter reviewed prices. Only classify a withdrawal as Sell if it was actually a disposal; self-transfers should remain transfers/withdrawals.
