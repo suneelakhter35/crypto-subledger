@@ -125,11 +125,33 @@ class WalletRead(BaseModel):
     label: str | None
 
 
+# Whole-number digits allowed by Numeric(38, 24) columns.
+MAX_WHOLE_DIGITS = 14
+TOKEN_TX_TYPES = {"erc20", "erc721", "erc1155"}
+
+EventClassification = Literal[
+    "needs_review", "transfer_in", "transfer_out", "self_transfer", "acquisition",
+    "disposal", "trade", "income", "fee", "spam", "ignore",
+]
+ReviewStatus = Literal["unreviewed", "reviewed"]
+
+
+def _check_whole_digits(value: Decimal | None, field: str) -> Decimal | None:
+    if value is not None and value >= Decimal(10) ** MAX_WHOLE_DIGITS:
+        raise ValueError(f"{field} exceeds the supported range (under 10^{MAX_WHOLE_DIGITS})")
+    return value
+
+
 class BlockchainEventCreate(BaseModel):
     tx_hash: str = Field(min_length=66, max_length=66)
     tx_type: Literal["normal", "internal", "erc20", "erc721", "erc1155"]
     log_index: int | None = Field(default=None, ge=0)
     trace_index: str | None = Field(default=None, min_length=1, max_length=128)
+    source_event_id: str | None = Field(
+        default=None, min_length=1, max_length=128,
+        description="Provider-stable identity of a token transfer within its transaction, "
+                    "for sources that do not expose log_index",
+    )
     block_number: int = Field(ge=0)
     block_timestamp: datetime
     from_address: str | None = Field(default=None, max_length=128)
@@ -152,10 +174,21 @@ class BlockchainEventCreate(BaseModel):
             raise ValueError("Transaction hash must be hexadecimal") from exc
         return value.lower()
 
+    @field_validator("from_address", "to_address", "asset_contract")
+    @classmethod
+    def lower_address(cls, value: str | None) -> str | None:
+        return value.lower() if value else value
+
     @model_validator(mode="after")
     def require_event_index(self):
-        if self.tx_type in {"erc20", "erc721", "erc1155"} and self.log_index is None:
-            raise ValueError("Token transfer events require log_index for reliable deduplication")
+        _check_whole_digits(self.amount, "amount")
+        _check_whole_digits(self.fee_amount, "fee_amount")
+        if self.tx_type in TOKEN_TX_TYPES and self.log_index is None and self.source_event_id is None:
+            raise ValueError(
+                "Token transfer events require log_index or source_event_id for reliable deduplication"
+            )
+        if self.tx_type not in TOKEN_TX_TYPES and self.source_event_id is not None:
+            raise ValueError("source_event_id is only valid for token transfer events")
         if self.tx_type == "internal" and self.trace_index is None:
             raise ValueError("Internal transfers require trace_index for reliable deduplication")
         if self.tx_type != "internal" and self.trace_index is not None:
@@ -180,6 +213,7 @@ class BlockchainEventRead(BaseModel):
     tx_type: str
     log_index: int | None
     trace_index: str | None
+    source_event_id: str | None
     block_number: int
     block_timestamp: datetime
     from_address: str | None
@@ -191,7 +225,12 @@ class BlockchainEventRead(BaseModel):
     fee_asset: str | None
     classification: str
     review_status: str
+    reviewed_by_user_id: str | None
+    reviewed_at: datetime | None
+    review_note: str | None
     source: str
+    import_run_id: str | None
+    raw_record_id: str | None
     imported_at: datetime
 
 
@@ -315,3 +354,32 @@ class AuditEventRead(BaseModel):
     entity_id: str
     details: dict
     created_at: datetime
+
+
+class EventReviewUpdate(BaseModel):
+    classification: EventClassification | None = None
+    review_status: ReviewStatus | None = None
+    review_note: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def something_to_change(self):
+        if self.classification is None and self.review_status is None and self.review_note is None:
+            raise ValueError("Provide classification, review_status or review_note")
+        if self.review_status == "reviewed" and self.classification == "needs_review":
+            raise ValueError("A reviewed event needs a classification other than needs_review")
+        return self
+
+
+class ImportRunRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    organization_id: str
+    wallet_id: str
+    source: str
+    status: str
+    requested_by_user_id: str | None
+    stats: dict
+    error: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None

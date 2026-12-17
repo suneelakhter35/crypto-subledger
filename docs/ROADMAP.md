@@ -20,10 +20,11 @@
 
 ## Milestone 2 — Import pipeline
 - [ ] CSV import framework
-- [ ] Raw source record storage
-- [ ] Canonical crypto event schema
-- [ ] Idempotency and deduplication
-- [ ] Import review interface
+- [x] Raw source record storage (Etherscan)
+- [x] Canonical crypto event schema (classification set for blockchain events)
+- [x] Idempotency and deduplication
+- [ ] Import review interface (API done: classify and mark reviewed; UI pending)
+- [x] Server-side Etherscan sync with resumable block cursors
 
 ## Milestone 3 — Valuation and reconciliation
 - [ ] Price provider abstraction
