@@ -1981,3 +1981,4 @@ input[type="file"] {
 .reconciled-row td { background: var(--positive-soft); color: var(--text-2); }
 .poison-address { font-size: 12px; word-break: break-all; white-space: normal; }
 @media (max-width: 900px) { .fake-card > summary { grid-template-columns: auto minmax(0, 1fr); } .fake-card-stats { grid-column: 1 / -1; justify-content: flex-start; text-align: left; } }
+.recheck-note { margin: 4px 0 10px; }
