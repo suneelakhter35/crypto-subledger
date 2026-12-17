@@ -35,7 +35,8 @@ API: `POST /organizations/{id}/apna-backup` (multipart `file`, owner or admin, 5
 | `journalEntries` | Posted journal entries numbered `APNA-<id>`. Entries Apna marked "Reversed" were posted and then reversed: both the original and its reversal are imported, and linked |
 | `wallets` (EVM networks) | Wallets on Ethereum, Base, Arbitrum One, Optimism, Polygon PoS, BNB Smart Chain or Avalanche C-Chain |
 | `settings.currency` | Must equal the organization's currency |
-| `settings` (cost-basis method, jurisdiction, tax year, report range, Binance symbol mappings) | Kept with the import and listed in the summary, for when pricing and tax are ported |
+| `settings.binanceSymbols` | Created as price mappings (see `docs/PRICING.md`); existing mappings are kept |
+| `settings` (cost-basis method, jurisdiction, tax year, report range) | Kept with the import and listed in the summary, for when tax is ported |
 
 Every transaction, account, wallet profile, journal entry and the settings are also stored
 unchanged as raw records under the import, so nothing in the backup is lost, including

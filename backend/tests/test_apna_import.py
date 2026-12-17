@@ -137,8 +137,10 @@ def test_full_backup_imports_into_events_accounts_journals_and_wallets(client):
     assert stats["journal_entries_imported"] == 3 and stats["journal_entries_skipped"] == 2
     assert any("J-5" in w and "'Draft'" in w for w in stats["warnings"])
     assert stats["wallets_created"] == 1 and stats["wallets_not_supported"] == 2
-    assert stats["kept_for_later"] == {"method": "FIFO", "country": "US", "taxYear": "2024",
-                                       "binanceSymbols": {"WETH": "ETH"}}
+    assert stats["kept_for_later"] == {"method": "FIFO", "country": "US", "taxYear": "2024"}
+    assert stats["price_mappings_created"] == 1
+    mappings = client.get(f"/organizations/{oid}/pricing/mappings").json()
+    assert [(m["asset"], m["market_symbol"]) for m in mappings] == [("WETH", "ETH")]
     assert any("J-4" in w and "does not balance" in w for w in stats["warnings"])
     # transactions + settings + accounts + wallets + journal entries, each kept as a raw record
     assert stats["raw_new"] == 9 + 1 + 9 + 3 + 5

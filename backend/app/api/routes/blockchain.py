@@ -13,6 +13,7 @@ from app.blockchain.etherscan import NATIVE_ASSET, EtherscanClient, EtherscanSet
 from app.blockchain.ingest import ingest_events
 from app.blockchain.sync import ACTIVE_STATUSES, SOURCE as ETHERSCAN_SOURCE, fail_stale_runs, run_etherscan_sync
 from app.db import get_db
+from app.pricing.service import attach_valuations
 from app.review import apply_review
 from app.models import BlockchainTransaction, BlockchainWallet, ImportRun, new_id
 from app.schemas import (
@@ -112,10 +113,11 @@ def list_events(
         query = query.where(BlockchainTransaction.review_status == review_status)
     if classification:
         query = query.where(BlockchainTransaction.classification == classification)
-    return db.scalars(
+    events = db.scalars(
         query.order_by(BlockchainTransaction.block_number.desc(), BlockchainTransaction.event_key)
         .limit(limit).offset(offset)
     ).all()
+    return attach_valuations(db, organization_id, "blockchain", list(events))
 
 
 @router.patch("/events/{event_id}", response_model=BlockchainEventRead)

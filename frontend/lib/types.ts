@@ -28,8 +28,19 @@ export const CLASSIFICATIONS = [
 export type Classification = (typeof CLASSIFICATIONS)[number];
 export type ReviewStatus = "unreviewed" | "reviewed";
 
+export interface Valuation {
+  currency: string;
+  unit_price: string;
+  value: string;
+  method: "import" | "market" | "manual";
+  source: string;
+  price_date: string | null;
+  note: string | null;
+}
+
 interface ReviewFields {
   id: string;
+  valuation?: Valuation | null;
   classification: Classification;
   review_status: ReviewStatus;
   reviewed_by_user_id: string | null;
@@ -71,4 +82,44 @@ export interface ExchangeEvent extends ReviewFields {
   group_ref: string | null;
   source_type: string;
   description: string | null;
+}
+
+export interface PriceMapping { id: string; asset: string; market_symbol: string; created_at: string }
+
+export interface PriceFailure {
+  asset: string;
+  asset_key: string;
+  message: string;
+  events: number;
+  first_date: string | null;
+  last_date: string | null;
+}
+
+export interface FetchPricesResult {
+  currency: string;
+  candidates: number;
+  assets: number;
+  assets_processed: number;
+  assets_remaining: number;
+  events_remaining: number;
+  priced: number;
+  failed: number;
+  failures: PriceFailure[];
+  binance_calls: number;
+}
+
+export interface PricingStatus {
+  currency: string;
+  supported: boolean;
+  supported_currencies: string[];
+  unpriced_events: number;
+  unpriced_assets: { asset: string; asset_key: string; events: number; first_date: string; last_date: string }[];
+  valued: Record<string, number>;
+}
+
+export interface LivePrices {
+  currency: string;
+  as_of: string;
+  prices: { asset: string; price: string; symbol: string }[];
+  failures: { asset: string; message: string }[];
 }

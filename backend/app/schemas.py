@@ -203,6 +203,16 @@ class BlockchainBatchCreate(BaseModel):
     events: list[BlockchainEventCreate] = Field(min_length=1, max_length=500)
 
 
+class EventValuationRead(BaseModel):
+    currency: str
+    unit_price: Decimal
+    value: Decimal
+    method: Literal["import", "market", "manual"]
+    source: str
+    price_date: date | None = None
+    note: str | None = None
+
+
 class BlockchainEventRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
@@ -232,6 +242,7 @@ class BlockchainEventRead(BaseModel):
     import_run_id: str | None
     raw_record_id: str | None
     imported_at: datetime
+    valuation: EventValuationRead | None = None
 
 
 class BlockchainBatchResult(BaseModel):
@@ -427,8 +438,91 @@ class ExchangeEventRead(BaseModel):
     raw_record_id: str | None
     import_run_id: str | None
     imported_at: datetime
+    valuation: EventValuationRead | None = None
 
 
 class ApnaImportResult(BaseModel):
     exchange_account: ExchangeAccountRead
     import_run: ImportRunRead
+
+
+class PriceMappingCreate(BaseModel):
+    asset: str = Field(min_length=1, max_length=120,
+                       description="Exact ticker, or token:<chain id>:<0x contract> for an on-chain token")
+    market_symbol: str = Field(min_length=2, max_length=20, description="Binance base asset, e.g. ETH")
+
+
+class PriceMappingRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    asset: str
+    market_symbol: str
+    created_at: datetime
+
+
+class ApnaMappingResult(BaseModel):
+    found: int
+    created: list[PriceMappingRead]
+    problems: list[str]
+
+
+class PriceFailure(BaseModel):
+    asset: str
+    asset_key: str
+    message: str
+    events: int
+    first_date: date | None
+    last_date: date | None
+
+
+class FetchPricesResult(BaseModel):
+    currency: str
+    candidates: int
+    assets: int
+    assets_processed: int
+    assets_remaining: int
+    events_remaining: int
+    priced: int
+    failed: int
+    failures: list[PriceFailure]
+    binance_calls: int
+
+
+class UnpricedAsset(BaseModel):
+    asset: str
+    asset_key: str
+    events: int
+    first_date: date
+    last_date: date
+
+
+class PricingStatus(BaseModel):
+    currency: str
+    supported: bool
+    supported_currencies: list[str]
+    unpriced_events: int
+    unpriced_assets: list[UnpricedAsset]
+    valued: dict[str, int]
+
+
+class LivePrice(BaseModel):
+    asset: str
+    price: Decimal
+    symbol: str
+
+
+class LivePriceFailure(BaseModel):
+    asset: str
+    message: str
+
+
+class LivePricesResult(BaseModel):
+    currency: str
+    as_of: datetime
+    prices: list[LivePrice]
+    failures: list[LivePriceFailure]
+
+
+class ManualValuation(BaseModel):
+    unit_price: Decimal = Field(ge=0, max_digits=38, decimal_places=18)
+    note: str | None = Field(default=None, max_length=500)

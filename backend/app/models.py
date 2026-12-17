@@ -349,3 +349,68 @@ class ExchangeEvent(Base):
     raw_record_id: Mapped[str | None] = mapped_column(ForeignKey("raw_source_records.id"))
     import_run_id: Mapped[str | None] = mapped_column(ForeignKey("import_runs.id"), index=True)
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class MarketPrice(Base):
+    """A closed daily candle from a public market-data source. Shared by all organizations.
+
+    Only finished UTC days are stored, so a cached price never changes.
+    """
+
+    __tablename__ = "market_prices"
+    __table_args__ = (
+        UniqueConstraint("source", "symbol", "kind", "price_date", name="uq_market_price"),
+        CheckConstraint("price > 0", name="ck_market_price_positive"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    price_date: Mapped[date] = mapped_column(Date, nullable=False)
+    price: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PriceMapping(Base):
+    """Which market symbol prices an asset in this organization.
+
+    `asset` is an exact ticker (as Apna SubLedger's mappings were) or, for on-chain tokens,
+    "token:<chain_id>:<contract>", because token tickers are chosen by whoever deployed them.
+    """
+
+    __tablename__ = "price_mappings"
+    __table_args__ = (UniqueConstraint("organization_id", "asset", name="uq_price_mapping_asset"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), nullable=False, index=True)
+    asset: Mapped[str] = mapped_column(String(120), nullable=False)
+    market_symbol: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class EventValuation(Base):
+    """The value of one imported event in a currency, from market data or entered by hand.
+
+    Prices that arrived with the import stay on the event; this records valuations added later.
+    """
+
+    __tablename__ = "event_valuations"
+    __table_args__ = (
+        UniqueConstraint("event_kind", "event_id", "currency", name="uq_event_valuation"),
+        CheckConstraint("event_kind IN ('blockchain', 'exchange')", name="ck_valuation_event_kind"),
+        CheckConstraint("method IN ('market', 'manual')", name="ck_valuation_method"),
+        CheckConstraint("unit_price >= 0", name="ck_valuation_price_nonnegative"),
+        Index("ix_event_valuations_org_kind", "organization_id", "event_kind"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), nullable=False)
+    event_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    event_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
+    method: Mapped[str] = mapped_column(String(8), nullable=False)
+    source_detail: Mapped[str] = mapped_column(String(300), nullable=False)
+    price_date: Mapped[date | None] = mapped_column(Date)
+    note: Mapped[str | None] = mapped_column(String(500))
+    valued_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    valued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

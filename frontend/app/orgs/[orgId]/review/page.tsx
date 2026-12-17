@@ -9,7 +9,7 @@ import { CHAINS, amount, chainName, dateTime, exchangeName, label, plainDecimal,
 import { suggestBlockchain, suggestExchange } from "../../../../lib/suggest";
 import {
   type BlockchainEvent, CLASSIFICATIONS, type Classification, type ExchangeAccount, type ExchangeEvent,
-  type Wallet,
+  type Valuation, type Wallet,
 } from "../../../../lib/types";
 
 const PAGE = 100;
@@ -28,6 +28,7 @@ interface Row {
   reviewed: boolean;
   note: string | null;
   suggestion: Classification;
+  valuation: Valuation | null;
 }
 
 export default function ReviewPage() {
@@ -102,7 +103,7 @@ function Review() {
             </>
           ),
           classification: e.classification, reviewed: e.review_status === "reviewed", note: e.review_note,
-          suggestion: suggestBlockchain(e, wallet?.address || ""),
+          suggestion: suggestBlockchain(e, wallet?.address || ""), valuation: e.valuation ?? null,
         };
       });
     }
@@ -120,7 +121,7 @@ function Review() {
         </>
       ),
       classification: e.classification, reviewed: e.review_status === "reviewed", note: e.review_note,
-      suggestion: suggestExchange(e),
+      suggestion: suggestExchange(e), valuation: e.valuation ?? null,
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceType, wallet]);
@@ -177,6 +178,15 @@ function Review() {
     if (effective(r) === "needs_review") throw new Error("Choose a classification before approving.");
     await save(r, true);
   });
+  const kindPath = sourceType === "wallet" ? "blockchain" : "exchange";
+  const setPrice = (r: Row, unitPrice: string, note: string) => run(async () => {
+    await api(`/organizations/${orgId}/valuations/${kindPath}/${r.id}`, {
+      method: "PUT", json: { unit_price: unitPrice, note: note || null },
+    });
+  });
+  const clearPrice = (r: Row) => run(async () => {
+    await api(`/organizations/${orgId}/valuations/${kindPath}/${r.id}`, { method: "DELETE" });
+  });
   const reopen = (r: Row) => run(() => save(r, false, r.classification));
   const approveSelected = () => run(async () => {
     const chosen = rows.filter((r) => selected.has(r.id));
@@ -232,12 +242,12 @@ function Review() {
           <tr>
             {writable && <th className="check"><input type="checkbox" aria-label="Select all" checked={allSelected}
               onChange={() => setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)))} /></th>}
-            <th>When</th><th>Type</th><th className="num">Movement</th><th>Details</th><th>Classification</th><th>Note</th><th />
+            <th>When</th><th>Type</th><th className="num">Movement</th><th className="num">Value{org ? ` (${org.functional_currency})` : ""}</th><th>Details</th><th>Classification</th><th>Note</th><th />
           </tr>
         </thead>
         <tbody>
           {!loading && rows.length === 0 && (
-            <tr><td colSpan={8} className="empty">{source ? (status === "unreviewed" ? "Nothing left to review here." : "No transactions.") : "Add a wallet or exchange account on the Sources page first."}</td></tr>
+            <tr><td colSpan={9} className="empty">{source ? (status === "unreviewed" ? "Nothing left to review here." : "No transactions.") : "Add a wallet or exchange account on the Sources page first."}</td></tr>
           )}
           {rows.map((r) => {
             const value = effective(r);
@@ -252,6 +262,9 @@ function Review() {
                   <span className={`dir ${r.direction}`}>{amount(r.amount) === "0" ? "" : r.direction === "in" ? "+" : r.direction === "out" ? "−" : ""}</span>
                   <span title={`${plainDecimal(r.amount)} ${r.asset}`}>{amount(r.amount)}</span> <strong>{r.asset}</strong>
                   {r.fee && <div className="muted small">fee {r.fee}</div>}
+                </td>
+                <td className="num nowrap">
+                  <ValueCell row={r} writable={writable} busy={busy} onSet={setPrice} onClear={clearPrice} />
                 </td>
                 <td className="small">{r.detail}</td>
                 <td>
@@ -278,5 +291,54 @@ function Review() {
       {loading && <p className="muted">Loading…</p>}
       {more && !loading && <button className="btn ghost" onClick={() => load(rows.length)}>Load more</button>}
     </AppShell>
+  );
+}
+
+const METHOD_LABEL: Record<Valuation["method"], string> = { import: "from import", market: "Binance", manual: "manual" };
+
+function ValueCell({ row, writable, busy, onSet, onClear }: {
+  row: Row; writable: boolean; busy: boolean;
+  onSet: (r: Row, unitPrice: string, note: string) => void; onClear: (r: Row) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [price, setPrice] = useState("");
+  const [note, setNote] = useState("");
+  const v = row.valuation;
+  if (editing) {
+    return (
+      <form className="price-form" onSubmit={(e) => { e.preventDefault(); setEditing(false); onSet(row, price.trim(), note.trim()); }}>
+        <input aria-label={`Price of one ${row.asset}`} placeholder={`Price per ${row.asset}`} inputMode="decimal" required
+          pattern="[0-9]+([.][0-9]+)?" value={price} onChange={(e) => setPrice(e.target.value)} autoFocus />
+        <input aria-label="Reason" placeholder="Reason (optional)" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
+        <span>
+          <button className="btn small" disabled={busy}>Save</button>{" "}
+          <button type="button" className="btn ghost small" onClick={() => setEditing(false)}>Cancel</button>
+        </span>
+      </form>
+    );
+  }
+  if (!v) {
+    if (amount(row.amount) === "0") return <span className="muted">—</span>;
+    return writable
+      ? <button className="btn ghost small" disabled={busy} onClick={() => { setPrice(""); setNote(""); setEditing(true); }}>Set price</button>
+      : <span className="muted small">not priced</span>;
+  }
+  const title = `${amount(v.unit_price)} ${v.currency} per ${row.asset} · ${v.source}${v.note ? ` · ${v.note}` : ""}`;
+  return (
+    <>
+      <span title={title}>{amount(v.value, 2)}</span>
+      <div className="muted tiny" title={title}>
+        @ {amount(v.unit_price)} · {METHOD_LABEL[v.method]}
+        {writable && v.method !== "import" && (
+          <>
+            {" "}<button className="link" disabled={busy} onClick={() => { setPrice(plainDecimal(v.unit_price)); setNote(v.note ?? ""); setEditing(true); }}>edit</button>
+            {" "}<button className="link" disabled={busy} title="Remove this price so it can be fetched again" onClick={() => onClear(row)}>clear</button>
+          </>
+        )}
+        {writable && v.method === "import" && (
+          <>{" "}<button className="link" disabled={busy} onClick={() => { setPrice(plainDecimal(v.unit_price)); setNote(""); setEditing(true); }}>override</button></>
+        )}
+      </div>
+    </>
   );
 }
