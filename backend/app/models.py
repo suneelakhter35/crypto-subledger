@@ -88,6 +88,9 @@ class BlockchainWallet(Base):
     chain_id: Mapped[int] = mapped_column(nullable=False)
     address: Mapped[str] = mapped_column(String(128), nullable=False)
     label: Mapped[str | None] = mapped_column(String(120))
+    # Next start block per Etherscan action, e.g. {"txlist": 19000000}. Inclusive: the
+    # boundary block is fetched again and deduplicated.
+    sync_cursors: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -107,6 +110,7 @@ class BlockchainTransaction(Base):
     tx_type: Mapped[str] = mapped_column(String(24), nullable=False)
     log_index: Mapped[int | None] = mapped_column(nullable=True)
     trace_index: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    source_event_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     block_number: Mapped[int] = mapped_column(nullable=False)
     block_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     from_address: Mapped[str | None] = mapped_column(String(128))
@@ -120,6 +124,11 @@ class BlockchainTransaction(Base):
     review_status: Mapped[str] = mapped_column(String(24), default="unreviewed", nullable=False)
     source: Mapped[str] = mapped_column(String(24), nullable=False)
     raw_data: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    raw_record_id: Mapped[str | None] = mapped_column(ForeignKey("raw_source_records.id"), nullable=True)
+    import_run_id: Mapped[str | None] = mapped_column(ForeignKey("import_runs.id"), nullable=True, index=True)
+    reviewed_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -218,3 +227,51 @@ for _sql in AUDIT_SQLITE_TRIGGERS:
     event.listen(AuditEvent.__table__, "after_create", DDL(_sql).execute_if(dialect="sqlite"))
 for _sql in AUDIT_POSTGRES_TRIGGERS:
     event.listen(AuditEvent.__table__, "after_create", DDL(_sql).execute_if(dialect="postgresql"))
+
+
+class ImportRun(Base):
+    """One provider sync of one wallet. Progress is committed page by page."""
+
+    __tablename__ = "import_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed')", name="ck_import_run_status"
+        ),
+        Index("ix_import_runs_wallet_status", "wallet_id", "status"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), nullable=False, index=True)
+    wallet_id: Mapped[str] = mapped_column(ForeignKey("blockchain_wallets.id"), nullable=False)
+    source: Mapped[str] = mapped_column(String(24), nullable=False)
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="queued")
+    requested_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    stats: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    error: Mapped[str | None] = mapped_column(String(1000))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RawSourceRecord(Base):
+    """Provider payload exactly as received (minus volatile fields), kept for provenance.
+
+    A changed payload for the same external key is stored as a new row, never overwritten.
+    """
+
+    __tablename__ = "raw_source_records"
+    __table_args__ = (
+        UniqueConstraint(
+            "wallet_id", "source", "record_type", "external_key", "payload_sha256",
+            name="uq_raw_record_version",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), nullable=False, index=True)
+    wallet_id: Mapped[str] = mapped_column(ForeignKey("blockchain_wallets.id"), nullable=False, index=True)
+    import_run_id: Mapped[str | None] = mapped_column(ForeignKey("import_runs.id"), index=True)
+    source: Mapped[str] = mapped_column(String(24), nullable=False)
+    record_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    external_key: Mapped[str] = mapped_column(String(220), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

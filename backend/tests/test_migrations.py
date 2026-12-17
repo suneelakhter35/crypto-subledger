@@ -9,8 +9,13 @@ from pathlib import Path
 
 import pytest
 from alembic import command
+from alembic.autogenerate import compare_metadata
 from alembic.config import Config
+from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, inspect, text
+
+from app import models  # noqa: F401
+from app.db import Base
 
 URL = os.getenv("MIGRATION_TEST_DATABASE_URL")
 BACKEND = Path(__file__).resolve().parents[1]
@@ -79,6 +84,10 @@ def test_migrations_upgrade_backfill_triggers_and_downgrade(alembic_cfg, engine)
             with engine.begin() as conn:
                 conn.execute(text(f'ALTER DATABASE "{engine.url.database}" RESET timezone'))
             engine.dispose()
+
+    with engine.connect() as conn:
+        drift = compare_metadata(MigrationContext.configure(conn, opts={"compare_type": True}), Base.metadata)
+    assert drift == [], f"Migrations and models differ: {drift}"
 
     command.downgrade(alembic_cfg, "base")
     assert set(inspect(engine).get_table_names()) <= {"alembic_version"}

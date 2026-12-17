@@ -87,7 +87,9 @@ Accountants and above can read the log; viewers cannot.
 - `POST /organizations/{organization_id}/periods/{period_id}/close`
 - `POST /organizations/{organization_id}/periods/{period_id}/reopen` (body: `{"reason"}`)
 - `GET /organizations/{organization_id}/audit-events?entity_type=&entity_id=&action=&limit=&offset=`
-- Blockchain wallet and event routes: see `docs/BLOCKCHAIN_INGESTION.md`
+- Blockchain wallets, event import, Etherscan sync (`POST .../wallets/{id}/sync`,
+  `GET .../import-runs`) and event review (`PATCH .../blockchain/events/{id}`):
+  see `docs/BLOCKCHAIN_INGESTION.md`. Sync needs `ETHERSCAN_API_KEY` on the server.
 
 ## Upgrading an existing database
 Migration `0003_auth_tenant_isolation` adds users, memberships and tokens. Organizations
