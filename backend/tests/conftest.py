@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -8,7 +10,16 @@ from app import models  # noqa: F401
 from app.db import Base, get_db
 from app.main import app
 
-engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+# Defaults to in-memory SQLite. Set TEST_DATABASE_URL to run against PostgreSQL; the
+# database must be dedicated to tests, because every test creates and drops all tables.
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "sqlite://")
+
+if TEST_DATABASE_URL.startswith("sqlite"):
+    engine = create_engine(
+        TEST_DATABASE_URL, connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+else:
+    engine = create_engine(TEST_DATABASE_URL)
 TestingSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 PASSWORD = "correct horse battery staple"

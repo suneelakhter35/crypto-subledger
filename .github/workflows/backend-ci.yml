@@ -5,7 +5,8 @@ on:
   pull_request:
     paths: ["backend/**", ".github/workflows/backend-ci.yml"]
 jobs:
-  test:
+  test-sqlite:
+    name: Tests (SQLite)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -16,11 +17,41 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: pytest -q
-      - name: Verify database migrations
+      - name: Run tests, including the migration round trip
         env:
-          DATABASE_URL: sqlite:///./migration_test.db
-        run: |
-          alembic upgrade head
-          alembic downgrade base
-          rm -f migration_test.db
+          MIGRATION_TEST_DATABASE_URL: sqlite:///./migration_test.db
+        run: pytest -q -rs
+
+  test-postgres:
+    name: Tests (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ledger_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: postgres
+      TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/ledger_test
+      MIGRATION_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/ledger_migrations
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Create the migration test database
+        run: psql -h localhost -U postgres -c "CREATE DATABASE ledger_migrations"
+      - name: Run tests, including migrations, triggers and row locks
+        run: pytest -q -rs
