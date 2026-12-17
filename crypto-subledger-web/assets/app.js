@@ -6,6 +6,7 @@ settings:{org:'My Crypto Business',currency:'USD',method:'FIFO',country:'US'}};
 let db=JSON.parse(localStorage.getItem(KEY)||'null')||JSON.parse(JSON.stringify(seed));
 if(!Array.isArray(db.journalEntries))db.journalEntries=[];
 if(!Array.isArray(db.wallets))db.wallets=[];
+for(const name of ['walletSyncs','hiddenTokens','trustedTokens'])if(!Array.isArray(db[name]))db[name]=[];
 if(!db.settings.country||db.settings.country==='Not configured'){
 db.settings.country='US';
 localStorage.setItem(KEY,JSON.stringify(db));
@@ -15,6 +16,7 @@ let transactionTab='all';
 const nav=[
   ['index','◉ Overview','index.html'],
   ['transactions','⇄ Transactions','transactions.html'],
+  ['sync','⟳ Wallet Sync','sync.html'],
   ['import-export','⇅ Import / Export','import-export.html'],
   ['wallets','◉ Wallets','wallets.html'],
   ['pricing','◇ Pricing','pricing.html'],
@@ -1004,7 +1006,8 @@ async function importEtherscanCSV(){
       const feeRaw=pick(r,['txnfee','transactionfee','fee','gasfee']);
       const fee=Number(feeRaw)||0;
       const from=pick(r,['from','fromaddress']).toLowerCase(),to=pick(r,['to','toaddress']).toLowerCase();
-      const wallet=(document.getElementById('walletAddress')?.value||'').toLowerCase();
+      const wallet=(document.getElementById('etherscanCsvWallet')?.value||'').trim().toLowerCase();
+      if(wallet&&!/^0x[a-f0-9]{40}$/.test(wallet))throw Error('Enter a valid wallet address (0x followed by 40 characters), or leave it blank.');
       const type=wallet&&from===wallet?'Withdrawal':wallet&&to===wallet?'Deposit':'Transfer';
       const dt=pick(r,['datetime','timestamp','date','blocktime']);
       if(!Number.isFinite(qty)||qty===0)continue;
@@ -1123,123 +1126,349 @@ async function importExchangeCSV(){
     await updateImportedPrices(imported,'exchangeImportStatus',message);
   }catch(error){status.textContent=`Exchange CSV import failed: ${error.message}`}
 }
-const evmNetworks=[
-  {id:'ethereum',name:'Ethereum mainnet',chainId:1,nativeAsset:'ETH'},
-  {id:'base',name:'Base',chainId:8453,nativeAsset:'ETH'},
-  {id:'arbitrum',name:'Arbitrum One',chainId:42161,nativeAsset:'ETH'},
-  {id:'optimism',name:'Optimism',chainId:10,nativeAsset:'ETH'},
-  {id:'polygon',name:'Polygon PoS',chainId:137,nativeAsset:'POL'},
-  {id:'bnb',name:'BNB Smart Chain',chainId:56,nativeAsset:'BNB'},
-  {id:'avalanche',name:'Avalanche C-Chain',chainId:43114,nativeAsset:'AVAX'}
-];
-async function etherscanCall(action,address,key,chainId,pageNo=1,offset=1000){
-  const url=new URL('https://api.etherscan.io/v2/api');
-  Object.entries({chainid:String(chainId),module:'account',action,address,startblock:'0',endblock:'99999999',page:String(pageNo),offset:String(offset),sort:'asc',apikey:key}).forEach(([k,v])=>url.searchParams.set(k,v));
-  const response=await fetch(url.toString());
-  if(!response.ok)throw Error(`Etherscan HTTP ${response.status}`);
-  const data=await response.json();
-  if(Array.isArray(data.result))return data.result;
-  const message=String(data.result||data.message||'').toLowerCase();
-  if(message.includes('no transactions')||message.includes('no records')||message.includes('no data'))return [];
-  if(data.status!=='1')throw Error(data.result||data.message||'Etherscan returned an error');
-  return [];
+const evmNetworks=WalletSync.NETWORKS;
+// ---- Wallet Sync page -------------------------------------------------------
+// The Etherscan key lives only in this object while the page is open; it is never saved.
+const syncState={key:'',selected:null,fetched:{},causes:{},busy:false};
+const preciseQty=n=>Number.isFinite(Number(n))?Number(Number(n).toPrecision(14)).toLocaleString('en-US',{maximumFractionDigits:18}):'—';
+const syncId=(chainId,address)=>`${Number(chainId)}:${String(address).toLowerCase()}`;
+function syncRecord(id){return db.walletSyncs.find(item=>item.id===id)||null}
+function syncNetwork(sync){return WalletSync.networkByChain(sync.chainId)}
+function etherscanFetchJson(url){return fetch(url).then(response=>{if(!response.ok)throw Error(`Etherscan HTTP ${response.status}`);return response.json()})}
+function takeSyncKey(){
+  const input=document.getElementById('syncKey');
+  const typed=String(input?.value||'').trim();
+  if(typed){syncState.key=typed;input.value=''}
+  return syncState.key;
 }
-async function etherscanAllPages(action,address,key,status,chainId){
-  const pageSize=1000;
-  const collected=[];
-  const pageFingerprints=new Set();
-  for(let pageNo=1;;pageNo++){
-    status.textContent=`Fetching ${action}: page ${pageNo}…`;
-    const batch=await etherscanCall(action,address,key,chainId,pageNo,pageSize);
-    const fingerprint=batch.map(row=>`${row.hash||''}:${row.logIndex??row.traceId??row.transactionIndex??''}`).join('|');
-    if(batch.length===pageSize&&pageFingerprints.has(fingerprint))throw Error(`${action} pagination did not advance; no further history was imported.`);
-    pageFingerprints.add(fingerprint);
-    collected.push(...batch);
-    if(batch.length<pageSize)return collected;
-    await new Promise(resolve=>setTimeout(resolve,250));
-  }
+function forgetSyncKey(){syncState.key='';render()}
+function setSyncMessage(text,tone=''){
+  const element=document.getElementById('syncMessage');
+  if(element){element.textContent=text;element.className=`sync-message ${tone}`}
 }
-function ethNumber(wei){return Number(wei)/1e18}
-async function syncEtherscan(){
-  const address=document.getElementById('walletAddress').value.trim();
-  const key=document.getElementById('etherscanKey').value.trim();
-  const status=document.getElementById('syncStatus');
-  const network=evmNetworks.find(item=>String(item.chainId)===document.getElementById('evmNetwork').value);
-  if(!network){alert('Choose a supported EVM network.');return}
-  if(!/^0x[a-fA-F0-9]{40}$/.test(address)){alert('Enter a valid public EVM address (0x followed by 40 hexadecimal characters).');return}
-  if(!key){alert('Enter your Etherscan API key.');return}
-  status.textContent=`Connecting to Etherscan (${network.name})…`;
+function hiddenContractsFor(chainId){return db.hiddenTokens.filter(item=>Number(item.chainId)===Number(chainId)).map(item=>item.contract)}
+function trustedContractsFor(chainId){return db.trustedTokens.filter(item=>Number(item.chainId)===Number(chainId)).map(item=>item.contract)}
+function fakeCandidatesFor(sync){
+  return WalletSync.fakeTokenCandidates(db.transactions,sync.address,sync.chainId,{trustedContracts:trustedContractsFor(sync.chainId),zeroValueByContract:sync.zeroValueByContract||{},isPriced:tx=>Number(tx.price)>0});
+}
+function renderSyncProgress(progress){
+  const element=document.getElementById('syncProgress');
+  if(!element)return;
+  element.innerHTML=progress.map(item=>`<li class="${item.done?'done':item.active?'active':''}"><span>${esc(item.label)}</span><b>${item.done?`${item.count} record${item.count===1?'':'s'}`:item.active?`fetching${item.count?` · ${item.count} so far`:''}…`:'waiting'}</b></li>`).join('');
+}
+async function fetchWalletHistory(address,chainId,key){
+  const datasets=WalletSync.DATASETS.filter(dataset=>!dataset.chains||dataset.chains.includes(Number(chainId)));
+  const progress=datasets.map(dataset=>({action:dataset.action,label:dataset.label,count:0}));
+  renderSyncProgress(progress);
+  const raw=await WalletSync.fetchHistory({address,chainId,key,fetchJson:etherscanFetchJson,onProgress:update=>{
+    const item=progress.find(entry=>entry.action===update.action);
+    if(!item)return;
+    progress.forEach(entry=>entry.active=false);
+    item.count=update.count;item.active=!update.done;item.done=Boolean(update.done);
+    renderSyncProgress(progress);
+  }});
+  const fetched=WalletSync.normalizeHistory(raw,{address,chainId,hiddenContracts:hiddenContractsFor(chainId)});
+  fetched.datasetCounts=Object.fromEntries(Object.entries(raw).map(([action,rows])=>[action,rows.length]));
+  return fetched;
+}
+async function startWalletSync(){
+  if(syncState.busy)return;
+  const parsed=WalletSync.parseAddressInput(document.getElementById('syncAddress').value);
+  const select=document.getElementById('syncNetwork');
+  if(parsed.network)select.value=String(parsed.network.chainId);
+  const chainId=Number(select.value);
+  const key=takeSyncKey();
+  if(!parsed.address){setSyncMessage('Paste a public wallet address (0x… with 40 characters) or an Etherscan address link.','error');return}
+  if(!key){setSyncMessage('Enter your Etherscan API key. It stays in memory only while this page is open.','error');return}
+  await runWalletSync(parsed.address,chainId);
+}
+async function resyncWallet(id){
+  const sync=syncRecord(id);if(!sync||syncState.busy)return;
+  if(!takeSyncKey()){syncState.selected=id;render();setSyncMessage('Enter your Etherscan API key above, then press Re-sync again.','error');return}
+  await runWalletSync(sync.address,sync.chainId);
+}
+async function runWalletSync(address,chainId){
+  const network=WalletSync.networkByChain(chainId);
+  syncState.busy=true;
+  document.querySelectorAll('.sync-busy-disable').forEach(button=>button.disabled=true);
+  setSyncMessage(`Reading ${network.name} history for ${address}…`);
+  let fetched;
   try{
-    const all=[];
-    for(const action of ['txlist','txlistinternal','tokentx']){
-      const rows=await etherscanAllPages(action,address,key,status,network.chainId);
-      all.push(...rows.map(x=>({...x,_kind:action})));
-      await new Promise(resolve=>setTimeout(resolve,250));
-    }
-    // Fetch all three datasets before writing anything: a failed page cannot leave a
-    // misleading partial sync in the local transaction register.
-    let added=0,skipped=0,invalid=0;
-    const start=db.transactions.length;
-    const wallet=address.toLowerCase();
-    for(const x of all){
-      const isToken=x._kind==='tokentx';
-      const isInternal=x._kind==='txlistinternal';
-      const decimals=isToken?Number(x.tokenDecimal):18;
-      if(!Number.isInteger(decimals)||decimals<0||decimals>255){invalid++;continue}
-      const rawValue=String(x.value??'0');
-      let qty;
-      try{
-        if(!/^\d+$/.test(rawValue))throw Error('Invalid base-unit value');
-        qty=Number(rawValue)/Math.pow(10,decimals);
-      }catch{invalid++;continue}
-      if(!Number.isFinite(qty)||qty<0){invalid++;continue}
-      const from=String(x.from||'').toLowerCase();
-      const to=String(x.to||'').toLowerCase();
-      const outgoing=from===wallet,incoming=to===wallet;
-      const type=outgoing&&incoming?'Transfer':outgoing?'Withdrawal':incoming?'Deposit':'Transfer';
-      const feeWei=(!isToken&&!isInternal&&outgoing)
-        ? (BigInt(String(x.gasUsed||'0'))*BigInt(String(x.gasPrice||'0'))).toString()
-        : '0';
-      const fee=ethNumber(feeWei);
-      const symbol=isToken?String(x.tokenSymbol||'TOKEN'):network.nativeAsset;
-      const txHash=String(x.hash||'').toLowerCase();
-      const kind=isToken?'erc20':isInternal?'internal':'native';
-      const source=`etherscan-${network.id}-${kind}`;
-      const eventIndex=x.logIndex??x.traceId??'0';
-      const sourceKey=`${source}:${txHash}:${eventIndex}:${symbol.toUpperCase()}`;
-      if(qty===0){
-        if(!isToken&&!isInternal&&outgoing&&fee>0){
-          const ok=addImported({date:dateFromAny(x.timeStamp),asset:network.nativeAsset,type:'Fee',qty:fee,price:0,priceCurrency:db.settings.currency,fee,feeAsset:network.nativeAsset,feeRawWei:feeWei,notes:`Etherscan ${network.name} network fee for zero-value outgoing transaction`,txHash,source,sourceKey:`${source}:${txHash}:network-fee:${network.nativeAsset}`,from,to,chainId:network.chainId,network:network.name,wallet:address,accountId:`${network.id}:${address.toLowerCase()}`});
-          if(ok)added++;else skipped++;
-        }
-        continue;
-      }
-      const ok=addImported({
-        date:dateFromAny(x.timeStamp),asset:symbol.toUpperCase(),type,qty,price:0,
-        fee,feeAsset:fee>0?network.nativeAsset:undefined,feeRawWei:feeWei,
-        notes:`Etherscan ${network.name} ${x._kind}; ${from.slice(0,10)} → ${to.slice(0,10)}`,
-        txHash,source,sourceKey,logIndex:x.logIndex,traceId:x.traceId,
-        blockNumber:x.blockNumber,from,to,rawValue,tokenDecimals:decimals,
-        chainId:network.chainId,network:network.name,wallet:address,accountId:`${network.id}:${address.toLowerCase()}`,
-        tokenContract:isToken?String(x.contractAddress||''):undefined,
-        confirmations:Number(x.confirmations||0)
-      });
-      if(ok)added++;else skipped++;
-    }
-    const imported=db.transactions.slice(start);
-    postPendingTransactions(imported);save();
-    const message=`${network.name} sync complete: ${added} added, ${skipped} duplicates skipped${invalid?`, ${invalid} invalid rows ignored`:''}.`;
-    render();
-    const nextStatus=document.getElementById('syncStatus');
-    if(nextStatus)nextStatus.textContent=message;
-    await updateImportedPrices(imported,'syncStatus',message);
-  }catch(e){
-    status.textContent='Sync failed — no new rows were saved.';
-    alert('Etherscan sync failed: '+e.message+'\\n\\nThe importer fetched all pages before saving, so a failed request did not write a partial batch. Existing transactions were not deleted.');
-  }finally{
-    const k=document.getElementById('etherscanKey');
-    if(k)k.value='';
+    fetched=await fetchWalletHistory(address,chainId,syncState.key);
+  }catch(error){
+    syncState.busy=false;
+    if(/API key/.test(error.message))syncState.key='';
+    document.querySelectorAll('.sync-busy-disable').forEach(button=>button.disabled=false);
+    const progress=document.getElementById('syncProgress');if(progress)progress.innerHTML='';
+    setSyncMessage(`Sync stopped: ${error.message} Nothing was saved, so you can safely try again.`,'error');
+    return;
   }
+  // Everything was fetched before this point, so a failed request never leaves a partial sync.
+  const start=db.transactions.length;
+  let added=0,already=0;
+  for(const record of fetched.records){if(addImported(record))added++;else already++}
+  const imported=db.transactions.slice(start);
+  postPendingTransactions(imported);
+  const id=syncId(chainId,address);
+  let sync=syncRecord(id);
+  if(!sync){sync={id,address,chainId:Number(chainId),network:network.name,createdAt:new Date().toISOString()};db.walletSyncs.push(sync)}
+  Object.assign(sync,{address,lastSyncedAt:new Date().toISOString(),lastBlock:fetched.lastBlock,datasetCounts:fetched.datasetCounts,stats:fetched.stats,zeroValueByContract:fetched.zeroValueByContract,lastAdded:added,lastAlready:already});
+  if(!db.wallets.some(wallet=>wallet.network===network.id&&String(wallet.address).toLowerCase()===address.toLowerCase()&&!wallet.tokenAddress)){
+    const walletId=Math.max(0,...db.wallets.map(wallet=>Number(wallet.id)||0))+1;
+    db.wallets.push({id:walletId,name:`${network.name} ${address.slice(0,6)}…${address.slice(-4)}`,token:network.nativeAsset,network:network.id,address,tokenAddress:'',decimals:18});
+  }
+  save();
+  syncState.fetched[id]=fetched;delete syncState.causes[id];syncState.selected=id;syncState.busy=false;
+  const stats=fetched.stats;
+  const summary=`Synced ${fetched.records.length} on-chain records: ${added} new, ${already} already in the software.${stats.failed?` ${stats.failed} failed transaction${stats.failed===1?' was':'s were'} booked as gas only.`:''}${stats.zeroValue?` ${stats.zeroValue} zero-value spam transfer${stats.zeroValue===1?' was':'s were'} ignored.`:''}${stats.hiddenSkipped?` ${stats.hiddenSkipped} record${stats.hiddenSkipped===1?'':'s'} of removed fake tokens skipped.`:''}`;
+  render();setSyncMessage(summary,'ok');
+  await checkWalletBalances(id,summary);
+  const fake=new Set(fakeCandidatesFor(sync).filter(item=>item.verdict==='likely').map(item=>item.contract));
+  const toPrice=imported.filter(tx=>!tx.nft&&!fake.has(String(tx.tokenContract||'').toLowerCase()));
+  if(toPrice.length)await updateImportedPrices(toPrice,'syncMessage',summary);
+}
+async function checkWalletBalances(id,prefix=''){
+  const sync=syncRecord(id);if(!sync)return;
+  syncState.selected=id;
+  const key=takeSyncKey();
+  if(!key){render();setSyncMessage('Enter your Etherscan API key above to read on-chain balances.','error');return}
+  const network=syncNetwork(sync);
+  const software=WalletSync.softwareBalances(db.transactions,sync.address,sync.chainId);
+  const likelyFake=new Set(fakeCandidatesFor(sync).filter(item=>item.verdict==='likely').map(item=>item.contract));
+  if(!software.native)software.native={key:'native',asset:network.nativeAsset,contract:'',qty:0,decimals:18};
+  const entries=Object.values(software);
+  const balances={};
+  const status=document.getElementById('balanceStatus');
+  let done=0;
+  for(const entry of entries){
+    done++;
+    if(status)status.textContent=`${prefix?prefix+' ':''}Reading on-chain balance ${done} of ${entries.length} (${entry.asset})…`;
+    if(entry.key.startsWith('symbol:')){balances[entry.key]={asset:entry.asset,contract:'',error:'No token contract recorded (manual or CSV record), so the chain cannot be checked.'};continue}
+    if(likelyFake.has(entry.key)){balances[entry.key]={asset:entry.asset,contract:entry.contract,error:'Skipped: suspected fake token (see Remove fake tokens).',skipped:true};continue}
+    try{
+      const params=entry.key==='native'?{chainid:sync.chainId,module:'account',action:'balance',address:sync.address,tag:'latest',apikey:key}:{chainid:sync.chainId,module:'account',action:'tokenbalance',contractaddress:entry.contract,address:sync.address,tag:'latest',apikey:key};
+      const raw=await WalletSync.callEtherscan(params,{fetchJson:etherscanFetchJson,network});
+      const decimals=entry.key==='native'?18:Number(entry.decimals);
+      if(!Number.isInteger(decimals))throw Error('Token decimals unknown.');
+      balances[entry.key]={asset:entry.asset,contract:entry.contract,qty:Number(WalletSync.toDecimalString(String(raw),decimals))};
+    }catch(error){balances[entry.key]={asset:entry.asset,contract:entry.contract,error:error.message}}
+    await new Promise(resolve=>setTimeout(resolve,220));
+  }
+  sync.onchain={checkedAt:new Date().toISOString(),balances};
+  save();render();
+  const rows=WalletSync.compareBalances(software,balances);
+  const differences=rows.filter(row=>row.status==='difference').length;
+  setSyncMessage(`${prefix?prefix+' ':''}Balance check: ${rows.filter(row=>row.status==='match').length} match, ${differences} with a difference.${differences?' Use "Find causes" in step 3.':''}`,differences?'warn':'ok');
+}
+async function findDifferenceCauses(id){
+  const sync=syncRecord(id);if(!sync||syncState.busy)return;
+  syncState.selected=id;
+  if(!syncState.fetched[id]){
+    if(!takeSyncKey()){render();setSyncMessage('Enter your Etherscan API key above so the on-chain history can be compared.','error');return}
+    syncState.busy=true;
+    setSyncMessage('Reading the full on-chain history to compare record by record…');
+    try{syncState.fetched[id]=await fetchWalletHistory(sync.address,sync.chainId,syncState.key)}
+    catch(error){syncState.busy=false;setSyncMessage(`Could not read history: ${error.message}`,'error');return}
+    syncState.busy=false;
+  }
+  syncState.causes[id]=WalletSync.diagnose(db.transactions,syncState.fetched[id],sync.address,sync.chainId);
+  render();
+  const count=syncState.causes[id].length;
+  setSyncMessage(count?`Found ${count} cause${count===1?'':'s'} of difference. Review them in step 3.`:'Every record matches the chain. Any remaining difference is explained in step 3.',count?'warn':'ok');
+  document.getElementById('step-fix')?.scrollIntoView({behavior:'smooth',block:'start'});
+}
+function removeRecords(records,reason){
+  const ids=new Set(records.map(tx=>Number(tx.id)));
+  for(const tx of db.transactions)if(ids.has(Number(tx.id)))reverseJournalEntries(tx,reason);
+  db.transactions=db.transactions.filter(tx=>!ids.has(Number(tx.id)));
+}
+function applyCause(sync,cause,fetched,selectedIds=null){
+  if(cause.fix==='remove'){
+    const records=selectedIds?cause.records.filter(tx=>selectedIds.has(Number(tx.id))):cause.records;
+    removeRecords(records,`Wallet reconciliation: ${cause.title}`);
+    if(cause.code==='failed'){
+      const hashes=new Set(records.map(tx=>String(tx.txHash||'').toLowerCase()));
+      const fees=fetched.records.filter(record=>hashes.has(record.txHash)&&record.type==='Fee');
+      const start=db.transactions.length;fees.forEach(addImported);postPendingTransactions(db.transactions.slice(start));
+    }
+    return records.length;
+  }
+  if(cause.fix==='correct'){
+    for(const {tx,chain} of cause.corrections){
+      const live=db.transactions.find(item=>Number(item.id)===Number(tx.id));if(!live)continue;
+      reverseJournalEntries(live,'Corrected to on-chain values by wallet reconciliation');
+      Object.assign(live,{qty:chain.qty,qtyExact:chain.qtyExact,rawValue:chain.rawValue,fee:chain.fee,feeAsset:chain.feeAsset,feeRawWei:chain.feeRawWei,type:chain.type,status:'Needs review'});
+      postPendingTransactions([live]);
+    }
+    return cause.corrections.length;
+  }
+  if(cause.fix==='add'){
+    const start=db.transactions.length;let added=0;
+    for(const record of cause.records)if(addImported(record))added++;
+    postPendingTransactions(db.transactions.slice(start));
+    return added;
+  }
+  return 0;
+}
+function fixCause(id,code){
+  const sync=syncRecord(id),fetched=syncState.fetched[id];
+  const cause=(syncState.causes[id]||[]).find(item=>item.code===code);
+  if(!sync||!fetched||!cause)return;
+  let selectedIds=null;
+  if(cause.optional){
+    selectedIds=new Set([...document.querySelectorAll(`.cause-pick[data-cause="${code}"]:checked`)].map(box=>Number(box.value)));
+    if(!selectedIds.size){alert('Tick the records you want to remove first.');return}
+  }
+  const count=selectedIds?selectedIds.size:cause.fix==='correct'?cause.corrections.length:cause.records.length;
+  const verb=cause.fix==='add'?'Add':cause.fix==='correct'?'Correct':'Remove';
+  if(!confirm(`${verb} ${count} record${count===1?'':'s'} (${cause.title})?${cause.fix==='add'?'':' Posted journal entries are reversed for audit.'}`))return;
+  const changed=applyCause(sync,cause,fetched,selectedIds);
+  save();
+  syncState.causes[id]=WalletSync.diagnose(db.transactions,fetched,sync.address,sync.chainId);
+  render();setSyncMessage(`${{Add:"Added",Correct:"Corrected",Remove:"Removed"}[verb]} ${changed} record${changed===1?'':'s'}. Press "Check balances" to confirm against the chain.`,'ok');
+}
+function fixAllSafeCauses(id){
+  const sync=syncRecord(id),fetched=syncState.fetched[id];
+  const causes=(syncState.causes[id]||[]).filter(cause=>!cause.optional);
+  if(!sync||!fetched||!causes.length)return;
+  if(!confirm(`Apply ${causes.length} fix${causes.length===1?'':'es'}:\n${causes.map(cause=>`• ${cause.title} (${cause.fix==='correct'?cause.corrections.length:cause.records.length})`).join('\n')}\n\nPosted journal entries for changed records are reversed for audit.`))return;
+  let changed=0;
+  for(const cause of causes)changed+=applyCause(sync,cause,fetched);
+  save();
+  syncState.causes[id]=WalletSync.diagnose(db.transactions,fetched,sync.address,sync.chainId);
+  render();setSyncMessage(`Applied ${causes.length} fix${causes.length===1?'':'es'} to ${changed} record${changed===1?'':'s'}. Press "Check balances" to confirm against the chain.`,'ok');
+}
+function postBalanceAdjustment(id,key){
+  const sync=syncRecord(id);if(!sync?.onchain)return;
+  const network=syncNetwork(sync);
+  const software=WalletSync.softwareBalances(db.transactions,sync.address,sync.chainId);
+  const row=WalletSync.compareBalances(software,sync.onchain.balances).find(item=>item.key===key);
+  if(!row||row.status!=='difference')return;
+  const reason=prompt(`Post an adjustment of ${row.difference>0?'+':''}${preciseQty(row.difference)} ${row.asset} so the software matches the chain.\n\nWhy is there a difference? (kept in the record's notes)`,'Rebasing token / L1 data fee / unexplained');
+  if(reason===null)return;
+  const today=new Date().toISOString().slice(0,10);
+  const record={date:today,time:new Date().toISOString(),asset:row.asset,type:row.difference>0?'Deposit':'Withdrawal',category:'Other',qty:Math.abs(row.difference),price:0,fee:0,wallet:sync.address,chainId:sync.chainId,network:network.name,accountId:`${network.id}:${sync.address.toLowerCase()}`,tokenContract:row.contract||undefined,source:'balance-adjustment',sourceKey:`balance-adjustment:${sync.chainId}:${sync.address.toLowerCase()}:${key}:${Date.now()}`,notes:`Balance adjustment to on-chain balance checked ${new Date(sync.onchain.checkedAt).toLocaleString()}. Reason: ${reason||'not given'}`};
+  const start=db.transactions.length;addImported(record);postPendingTransactions(db.transactions.slice(start));save();render();
+  setSyncMessage(`Posted a ${record.type.toLowerCase()} adjustment of ${preciseQty(record.qty)} ${row.asset}. It is marked Needs review in Transactions.`,'ok');
+}
+function removeFakeTokens(id){
+  const sync=syncRecord(id);if(!sync)return;
+  const contracts=new Set([...document.querySelectorAll('.fake-pick:checked')].map(box=>box.value));
+  if(!contracts.size){alert('Tick the tokens you want to remove first.');return}
+  const candidates=fakeCandidatesFor(sync).filter(item=>contracts.has(item.contract));
+  const recordCount=candidates.reduce((sum,item)=>sum+item.records.length,0);
+  if(!confirm(`Remove ${candidates.length} fake token${candidates.length===1?'':'s'} and their ${recordCount} record${recordCount===1?'':'s'}?\n\nThey are hidden from future syncs. You can restore them from the "Removed tokens" list.`))return;
+  for(const candidate of candidates){
+    const records=db.transactions.filter(tx=>candidate.records.some(item=>Number(item.id)===Number(tx.id)));
+    removeRecords(records,'Removed fake token');
+    db.hiddenTokens.push({chainId:sync.chainId,contract:candidate.contract,symbol:candidate.symbol,name:candidate.name,reasons:candidate.reasons,hiddenAt:new Date().toISOString(),records:records.map(tx=>({...tx}))});
+  }
+  if(sync.onchain)for(const contract of contracts)delete sync.onchain.balances[contract];
+  save();delete syncState.causes[id];
+  if(syncState.fetched[id])syncState.fetched[id].records=syncState.fetched[id].records.filter(record=>!contracts.has(String(record.tokenContract||'')));
+  render();setSyncMessage(`Removed ${candidates.length} fake token${candidates.length===1?'':'s'} (${recordCount} record${recordCount===1?'':'s'}).`,'ok');
+}
+function trustToken(chainId,contract){
+  if(!db.trustedTokens.some(item=>Number(item.chainId)===Number(chainId)&&item.contract===contract))db.trustedTokens.push({chainId:Number(chainId),contract,trustedAt:new Date().toISOString()});
+  save();render();setSyncMessage('Marked as a real token. It will not be flagged again.','ok');
+}
+function restoreHiddenToken(chainId,contract){
+  const index=db.hiddenTokens.findIndex(item=>Number(item.chainId)===Number(chainId)&&item.contract===contract);
+  if(index<0)return;
+  const [hidden]=db.hiddenTokens.splice(index,1);
+  let restored=0;
+  for(const tx of hidden.records||[])if(!db.transactions.some(item=>item.sourceKey===tx.sourceKey)){db.transactions.push({...tx});restored++}
+  if(!db.trustedTokens.some(item=>Number(item.chainId)===Number(chainId)&&item.contract===contract))db.trustedTokens.push({chainId:Number(chainId),contract,trustedAt:new Date().toISOString()});
+  save();render();setSyncMessage(`Restored ${hidden.symbol||'token'} with ${restored} record${restored===1?'':'s'} and marked it as real.`,'ok');
+}
+function selectSyncedWallet(id){syncState.selected=id;render()}
+function forgetSyncedWallet(id){
+  const sync=syncRecord(id);if(!sync)return;
+  if(!confirm(`Remove ${sync.address} from the synced wallet list? Its transactions stay in the software; delete them from Wallets if you need to.`))return;
+  db.walletSyncs=db.walletSyncs.filter(item=>item.id!==id);delete syncState.fetched[id];delete syncState.causes[id];
+  if(syncState.selected===id)syncState.selected=null;
+  save();render();
+}
+function syncStepBalances(sync){
+  const network=syncNetwork(sync);
+  const software=WalletSync.softwareBalances(db.transactions,sync.address,sync.chainId);
+  if(!sync.onchain)return `<p class="small">Not checked yet. Press <b>Check balances</b> to read every token balance for this wallet from ${esc(network.name)}.</p>`;
+  const rows=WalletSync.compareBalances(software,sync.onchain.balances);
+  const body=rows.map(row=>{
+    const contract=row.contract?`<a href="${network.explorer}/token/${esc(row.contract)}?a=${esc(sync.address)}" target="_blank" rel="noopener">${esc(row.contract.slice(0,8))}…${esc(row.contract.slice(-4))}</a>`:row.key==='native'?'Network coin':'—';
+    const badge=row.status==='match'?statusBadge('Match','complete'):row.status==='difference'?statusBadge('Difference','warning'):statusBadge(row.error?'Not checked':'—','unavailable');
+    const diff=row.difference===null?'—':`<span class="${row.status==='difference'?(row.difference>0?'positive-amount':'negative-amount'):''}">${row.difference>0?'+':''}${preciseQty(row.difference)}</span>`;
+    return `<tr><td><b>${esc(row.asset)}</b>${row.name?`<small class="sync-meta">${esc(row.name)}</small>`:''}</td><td>${contract}</td><td>${preciseQty(row.software)}</td><td>${row.onchain===null?`<small class="muted">${esc(row.error||'Not checked')}</small>`:preciseQty(row.onchain)}</td><td>${diff}</td><td>${badge}</td></tr>`;
+  }).join('');
+  const differences=rows.filter(row=>row.status==='difference').length;
+  return `<p class="small">Checked ${new Date(sync.onchain.checkedAt).toLocaleString()} · ${rows.filter(row=>row.status==='match').length} match · <b>${differences}</b> with a difference. Difference = on-chain minus software.</p><div class="tablewrap"><table><thead><tr><th>ASSET</th><th>CONTRACT</th><th>IN SOFTWARE</th><th>ON CHAIN</th><th>DIFFERENCE</th><th>STATUS</th></tr></thead><tbody>${body}</tbody></table></div>`;
+}
+function syncStepFix(sync){
+  const id=sync.id,causes=syncState.causes[id];
+  const network=syncNetwork(sync);
+  if(!causes)return `<p class="small">Press <b>Find causes</b>. The app reads the full on-chain history again and compares it with the software record by record: missing records, duplicates, failed transactions booked as transfers, edited amounts or fees, and records the chain does not have.</p>`;
+  const txLink=tx=>tx.txHash?`<a href="${network.explorer}/tx/${esc(tx.txHash)}" target="_blank" rel="noopener">${esc(String(tx.txHash).slice(0,10))}…</a>`:'—';
+  const recordRows=(cause)=>{
+    const list=cause.fix==='correct'?cause.corrections.map(item=>({tx:item.tx,detail:`Software ${preciseQty(item.tx.qty)} ${esc(item.tx.asset)}${Number(item.tx.fee)?` (fee ${preciseQty(item.tx.fee)})`:''} ${esc(item.tx.type)} → chain ${preciseQty(item.chain.qty)}${Number(item.chain.fee)?` (fee ${preciseQty(item.chain.fee)})`:''} ${esc(item.chain.type)}`})):cause.records.map(tx=>({tx,detail:`${esc(tx.type)} ${preciseQty(tx.qty)} ${esc(tx.asset)}${tx.source?` · ${esc(tx.source)}`:''}`}));
+    const shown=list.slice(0,50);
+    return `<table class="cause-table"><tbody>${shown.map(({tx,detail})=>`<tr>${cause.optional?`<td><input type="checkbox" class="cause-pick" data-cause="${cause.code}" value="${Number(tx.id)}" aria-label="Select record"></td>`:''}<td>${esc(tx.date||'')}</td><td>${detail}</td><td>${txLink(tx)}</td></tr>`).join('')}</tbody></table>${list.length>50?`<p class="small">…and ${list.length-50} more.</p>`:''}`;
+  };
+  const safe=causes.filter(cause=>!cause.optional);
+  const cards=causes.map(cause=>{
+    const count=cause.fix==='correct'?cause.corrections.length:cause.records.length;
+    const action=cause.optional?'Remove selected':cause.fix==='add'?`Add ${count}`:cause.fix==='correct'?`Correct ${count}`:`Remove ${count}`;
+    return `<details class="cause-card ${cause.optional?'optional':''}" ${cause.optional?'open':''}><summary><span><b>${esc(cause.title)}</b> <span class="tag ${cause.optional?'pending':''}">${count}</span></span><small>${esc(cause.explain)}</small></summary>${recordRows(cause)}<button type="button" class="btn ${cause.fix==='remove'?'warn':'alt'}" onclick="fixCause('${id}','${cause.code}')">${action}</button></details>`;
+  }).join('');
+  const software=WalletSync.softwareBalances(db.transactions,sync.address,sync.chainId);
+  const projected=sync.onchain?WalletSync.compareBalances(WalletSync.projectAfterFixes(db.transactions,causes,sync.address,sync.chainId),sync.onchain.balances):[];
+  const residual=sync.onchain?WalletSync.residualCauses(WalletSync.compareBalances(software,sync.onchain.balances),network):[];
+  const residualAfterFixes=projected.filter(row=>row.status==='difference');
+  const residualHtml=!safe.length&&residual.length?`<div class="cause-card residual"><b>Differences that no record explains</b><p class="small">${causes.some(cause=>cause.optional)?'<b>First check the manual or CSV records above</b>: if one of them is wrong, removing it may close this gap. ':''}These balances differ even though every synced record matches the chain. This happens when a balance changes without a transfer record. Post an adjustment only after you understand the reason.</p><div class="tablewrap"><table><thead><tr><th>ASSET</th><th>DIFFERENCE</th><th>LIKELY REASON</th><th></th></tr></thead><tbody>${residual.map(row=>`<tr><td><b>${esc(row.asset)}</b></td><td>${row.difference>0?'+':''}${preciseQty(row.difference)}</td><td><small>${row.hints.map(esc).join('<br>')}</small></td><td><button type="button" class="btn alt" onclick="postBalanceAdjustment('${id}','${esc(row.key)}')">Post adjustment</button></td></tr>`).join('')}</tbody></table></div></div>`:'';
+  const projectedNote=safe.length&&sync.onchain?`<p class="small">${residualAfterFixes.length?`After these fixes, ${residualAfterFixes.length} asset${residualAfterFixes.length===1?'':'s'} would still differ; an adjustment option appears once the record fixes are done.`:'After these fixes every checked balance should match the chain.'}</p>`:'';
+  if(!causes.length&&!residualHtml)return `<p class="small">${statusBadge('All records match the chain','complete')} ${sync.onchain&&residual.length===0?'and every checked balance matches.':'Press <b>Check balances</b> to confirm the totals.'}</p>`;
+  return `${safe.length?`<div class="row cause-toolbar"><button type="button" class="btn" onclick="fixAllSafeCauses('${id}')">Fix all (${safe.length} cause${safe.length===1?'':'s'})</button><span class="small">Manual records are never removed automatically.</span></div>`:''}${projectedNote}${cards}${residualHtml}`;
+}
+function syncStepFake(sync){
+  const network=syncNetwork(sync);
+  const candidates=fakeCandidatesFor(sync);
+  const hidden=db.hiddenTokens.filter(item=>Number(item.chainId)===Number(sync.chainId));
+  const rows=candidates.map(item=>`<tr><td><input type="checkbox" class="fake-pick" value="${esc(item.contract)}" ${item.verdict==='likely'?'checked':''} aria-label="Select ${esc(item.symbol)}"></td><td><b>${esc(item.symbol||'?')}</b><small class="sync-meta">${esc(item.name)}</small></td><td><a href="${network.explorer}/token/${esc(item.contract)}" target="_blank" rel="noopener">${esc(item.contract.slice(0,8))}…${esc(item.contract.slice(-4))}</a></td><td>${item.records.length}</td><td><small>${item.reasons.map(esc).join('<br>')}</small></td><td>${item.verdict==='likely'?statusBadge('Likely fake','warning'):statusBadge('Review','unavailable')}</td><td><button type="button" class="link" onclick="trustToken(${Number(sync.chainId)},'${esc(item.contract)}')">Not fake</button></td></tr>`).join('');
+  const hiddenRows=hidden.map(item=>`<tr><td><b>${esc(item.symbol||'?')}</b><small class="sync-meta">${esc(item.name)}</small></td><td>${esc(item.contract.slice(0,8))}…${esc(item.contract.slice(-4))}</td><td>${(item.records||[]).length}</td><td>${new Date(item.hiddenAt).toLocaleDateString()}</td><td><button type="button" class="link" onclick="restoreHiddenToken(${Number(item.chainId)},'${esc(item.contract)}')">Restore</button></td></tr>`).join('');
+  return `${candidates.length?`<div class="tablewrap"><table><thead><tr><th></th><th>TOKEN</th><th>CONTRACT</th><th>RECORDS</th><th>WHY IT LOOKS FAKE</th><th>VERDICT</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><div class="row cause-toolbar"><button type="button" class="btn warn" onclick="removeFakeTokens('${sync.id}')">Remove selected tokens</button><span class="small">"Likely fake" tokens are pre-selected. "Review" tokens are only suspicious: check them on the explorer first.</span></div>`:`<p class="small">${statusBadge('No suspicious tokens','complete')} in this wallet.</p>`}${hidden.length?`<details class="cause-card"><summary><span><b>Removed tokens</b> <span class="tag">${hidden.length}</span></span><small>Hidden from syncs and balances. Restore one if it was real.</small></summary><div class="tablewrap"><table><thead><tr><th>TOKEN</th><th>CONTRACT</th><th>RECORDS</th><th>REMOVED</th><th></th></tr></thead><tbody>${hiddenRows}</tbody></table></div></details>`:''}`;
+}
+function walletSync(){
+  if(syncState.selected&&!syncRecord(syncState.selected))syncState.selected=null;
+  if(!syncState.selected&&db.walletSyncs.length)syncState.selected=db.walletSyncs[db.walletSyncs.length-1].id;
+  const sync=syncState.selected?syncRecord(syncState.selected):null;
+  const networkOptions=WalletSync.NETWORKS.map(network=>`<option value="${network.chainId}" ${sync&&Number(sync.chainId)===network.chainId?'selected':''}>${esc(network.name)}</option>`).join('');
+  const keyNote=syncState.key?`<span class="small">Key held in memory for this page. <button type="button" class="link" onclick="forgetSyncKey()">Forget key</button></span>`:`<span class="small">Not saved. Kept in memory only while this page is open.</span>`;
+  const walletRows=db.walletSyncs.map(item=>{
+    const network=syncNetwork(item);
+    const records=db.transactions.filter(tx=>WalletSync.belongsToWallet(tx,item.address,network)).length;
+    const checked=item.onchain?WalletSync.compareBalances(WalletSync.softwareBalances(db.transactions,item.address,item.chainId),item.onchain.balances):[];
+    const diffCount=checked.filter(row=>row.status==='difference').length;
+    const state=!item.onchain?statusBadge('Not checked','unavailable'):diffCount?statusBadge(`${diffCount} difference${diffCount===1?'':'s'}`,'warning'):statusBadge('Balanced','complete');
+    return `<tr class="${item.id===syncState.selected?'selected-row':''}"><td><a href="${network.explorer}/address/${esc(item.address)}" target="_blank" rel="noopener" class="sync-address-link" title="${esc(item.address)}">${esc(item.address.slice(0,8))}…${esc(item.address.slice(-6))}</a><small class="sync-meta">${esc(network.name)}</small></td><td>${records}</td><td>${item.lastSyncedAt?new Date(item.lastSyncedAt).toLocaleString():'—'}</td><td>${state}</td><td><div class="table-actions">${item.id===syncState.selected?'<span class="tag">Selected</span>':`<button type="button" class="btn alt" onclick="selectSyncedWallet('${item.id}')">Select</button>`}<button type="button" class="btn alt sync-busy-disable" onclick="resyncWallet('${item.id}')">Re-sync</button><button type="button" class="link" onclick="forgetSyncedWallet('${item.id}')">Remove</button></div></td></tr>`;
+  }).join('');
+  const dataset=sync?.datasetCounts?WalletSync.DATASETS.filter(item=>item.action in sync.datasetCounts).map(item=>`<li class="done"><span>${esc(item.label)}</span><b>${sync.datasetCounts[item.action]}</b></li>`).join(''):'';
+  const stepHead=(n,title,text,actions='')=>`<div class="section-heading sync-step-head"><div><span class="section-eyebrow">STEP ${n}</span><h2>${title}</h2><p class="small">${text}</p></div><div class="row">${actions}</div></div>`;
+  const walletSteps=sync?`
+  <section class="card section" id="step-balances">${stepHead(2,'Compare balances','Software balance (from the records saved here) next to the live on-chain balance, for every token this wallet holds.',`<button type="button" class="btn" onclick="checkWalletBalances('${sync.id}')">Check balances</button>`)}<p id="balanceStatus" class="small" aria-live="polite"></p>${syncStepBalances(sync)}</section>
+  <section class="card section" id="step-fix">${stepHead(3,'Fix differences','Find what is causing each difference and fix it with one click. Every change reverses posted journal entries for audit.',`<button type="button" class="btn sync-busy-disable" onclick="findDifferenceCauses('${sync.id}')">Find causes</button>`)}${syncStepFix(sync)}</section>
+  <section class="card section" id="step-fake">${stepHead(4,'Remove fake tokens','Scam and spam tokens are sent to wallets to trick you. They distort balances and prices, so remove them from the books.')}${syncStepFake(sync)}</section>`:'';
+  shell('Wallet Sync',`<section class="card sync-hero">${stepHead(1,'Sync a wallet','Paste a wallet address, or the whole Etherscan address link, and press Sync. The full history is read from the block explorer.')}
+  <div class="sync-form"><div class="field sync-address"><label for="syncAddress">Wallet address or Etherscan link</label><input id="syncAddress" placeholder="0x… or https://etherscan.io/address/0x…" autocomplete="off" spellcheck="false" value="${sync?esc(sync.address):''}"></div><div class="field"><label for="syncNetwork">Network</label><select id="syncNetwork">${networkOptions}</select></div><div class="field"><label for="syncKey">Etherscan API key</label><input id="syncKey" type="password" autocomplete="off" placeholder="${syncState.key?'Key held for this page':'Paste your API key'}">${keyNote}</div><button type="button" class="btn sync-busy-disable" onclick="startWalletSync()">Sync wallet</button></div>
+  <p id="syncMessage" class="sync-message" aria-live="polite"></p><ul id="syncProgress" class="sync-progress">${dataset}</ul>
+  <details class="sync-detail"><summary>What is pulled from the explorer</summary><p class="small">Normal transactions with gas fees, method and nonce; internal (contract) transfers; ERC-20 token transfers with contract, name and exact decimals; ERC-721 and ERC-1155 NFTs with token IDs; and, on Ethereum, staking withdrawals and mined blocks. Failed transactions are booked as gas only. Zero-value spam transfers are ignored. History beyond Etherscan's 10,000-row limit is read in windows, and nothing is saved until every page has loaded. Use a public address only; never enter a seed phrase or private key.</p></details></section>
+  ${db.walletSyncs.length?`<section class="card section"><div class="section-heading"><div><span class="section-eyebrow">SYNCED WALLETS</span><h2>Your wallets</h2></div></div><div class="tablewrap"><table><thead><tr><th>WALLET</th><th>RECORDS</th><th>LAST SYNCED</th><th>BALANCE</th><th></th></tr></thead><tbody>${walletRows}</tbody></table></div></section>`:''}
+  ${walletSteps}
+  <details class="card section sync-other"><summary><b>Bitcoin and Solana</b> <small>Basic sync from public APIs (balance check is on the Wallets page)</small></summary><div class="import-network-grid">
+    <section class="import-network"><h3>Bitcoin</h3><p class="small">Reads up to 1,000 transactions from mempool.space.</p><div class="field"><label for="bitcoinAddress">Public Bitcoin address</label><input id="bitcoinAddress" placeholder="bc1... or legacy address" autocomplete="off"></div><button class="btn" onclick="syncBitcoinAddress()">Sync Bitcoin</button><span id="bitcoinSyncStatus" class="small" aria-live="polite"></span></section>
+    <section class="import-network"><h3>Solana</h3><p class="small">Fetches confirmed history from public RPC. Older history may be unavailable.</p><div class="field"><label for="solanaAddress">Public Solana address</label><input id="solanaAddress" placeholder="Base58 public address" autocomplete="off"></div><button class="btn" onclick="syncSolanaAddress()">Sync Solana</button><span id="solanaSyncStatus" class="small" aria-live="polite"></span></section>
+  </div></details>`);
+  const address=document.getElementById('syncAddress');
+  address.addEventListener('input',()=>{const parsed=WalletSync.parseAddressInput(address.value);if(parsed.network)document.getElementById('syncNetwork').value=String(parsed.network.chainId)});
+  if(syncState.busy)document.querySelectorAll('.sync-busy-disable').forEach(button=>button.disabled=true);
 }
 async function syncBitcoinAddress(){
   const address=document.getElementById('bitcoinAddress').value.trim(),status=document.getElementById('bitcoinSyncStatus');
@@ -2020,18 +2249,13 @@ function wallets(){
 }
 function importExport(){
   const evmOptions=evmNetworks.map(network=>`<option value="${network.chainId}">${esc(network.name)}</option>`).join('');
-  const evmSyncOptions=evmNetworks.map(network=>`<option value="${network.chainId}">${esc(network.name)}</option>`).join('');
-  shell('Import / Export',`<section class="card import-intro"><span class="section-eyebrow">IMPORT & EXPORT</span><h2>Bring your activity in, or back it up</h2><p class="small">Choose a CSV import, sync a public wallet address, or use the export tools below.</p></section>
+  shell('Import / Export',`<section class="card import-intro"><span class="section-eyebrow">IMPORT & EXPORT</span><h2>Bring your activity in, or back it up</h2><p class="small">Import a CSV file, or back up and restore your workspace. To pull a wallet&#39;s history straight from the blockchain, use Wallet Sync.</p></section>
   <details class="card import-flow" open><summary><span class="import-step">1</span><span class="import-summary-copy"><strong>Import from a CSV file</strong><small>Choose the exchange or wallet export you have</small></span></summary><div class="import-flow-body">
     <details class="import-subflow" open><summary><strong>Exchange CSV</strong><small>Coinbase, Binance, Kraken or another format</small></summary><div class="import-subflow-body"><p class="small">Choose the exchange that created your file.</p><div class="formgrid"><div class="field"><label for="exchangeProvider">Exchange</label><select id="exchangeProvider"><option value="coinbase">Coinbase</option><option value="binance">Binance</option><option value="kraken">Kraken</option><option value="csv">Other / generic CSV</option></select></div><div class="field"><label for="exchangeCsv">CSV file</label><input id="exchangeCsv" type="file" accept=".csv,text/csv"></div></div><button class="btn" onclick="importExchangeCSV()">Import CSV</button><p id="exchangeImportStatus" class="small" aria-live="polite"></p></div></details>
-    <details class="import-subflow"><summary><strong>Etherscan CSV</strong><small>Import blockchain history exported from Etherscan</small></summary><div class="import-subflow-body"><p class="small">Select the same network used for the export.</p><div class="formgrid"><div class="field"><label for="etherscanCsvNetwork">Network</label><select id="etherscanCsvNetwork">${evmOptions}</select></div><div class="field"><label for="etherscanCsv">CSV file</label><input id="etherscanCsv" type="file" accept=".csv,text/csv"></div></div><button class="btn alt" onclick="importEtherscanCSV()">Import Etherscan CSV</button><p id="etherscanCsvStatus" class="small" aria-live="polite"></p></div></details>
+    <details class="import-subflow"><summary><strong>Etherscan CSV</strong><small>Import blockchain history exported from Etherscan</small></summary><div class="import-subflow-body"><p class="small">Select the same network used for the export.</p><div class="formgrid"><div class="field"><label for="etherscanCsvNetwork">Network</label><select id="etherscanCsvNetwork">${evmOptions}</select></div><div class="field"><label for="etherscanCsvWallet">Your wallet address</label><input id="etherscanCsvWallet" placeholder="0x… (sets deposit or withdrawal)" autocomplete="off"></div><div class="field"><label for="etherscanCsv">CSV file</label><input id="etherscanCsv" type="file" accept=".csv,text/csv"></div></div><button class="btn alt" onclick="importEtherscanCSV()">Import Etherscan CSV</button><p id="etherscanCsvStatus" class="small" aria-live="polite"></p></div></details>
     <p class="small import-help">New records are added for review. Missing prices are fetched automatically when Binance has a matching market pair.</p>
   </div></details>
-  <details class="card import-flow"><summary><span class="import-step">2</span><span class="import-summary-copy"><strong>Sync a wallet address</strong><small>Read public transaction history; never enter a private key or seed phrase</small></span></summary><div class="import-flow-body import-network-grid">
-    <section class="import-network"><h3>EVM networks</h3><p class="small">Ethereum, Base, Arbitrum, Optimism, Polygon, BNB Chain or Avalanche. Imports all available ERC-20 history; no token ticker or contract is needed.</p><div class="field"><label for="evmNetwork">Network</label><select id="evmNetwork">${evmSyncOptions}</select></div><div class="field"><label for="walletAddress">Public wallet address</label><input id="walletAddress" placeholder="0x..." autocomplete="off"></div><div class="field"><label for="etherscanKey">Etherscan API key</label><input id="etherscanKey" type="password" placeholder="For this sync only" autocomplete="off"></div><button class="btn" onclick="syncEtherscan()">Sync EVM wallet</button><span id="syncStatus" class="small" aria-live="polite"></span></section>
-    <section class="import-network"><h3>Bitcoin</h3><p class="small">Reads up to 1,000 transactions from mempool.space.</p><div class="field"><label for="bitcoinAddress">Public Bitcoin address</label><input id="bitcoinAddress" placeholder="bc1... or legacy address" autocomplete="off"></div><button class="btn" onclick="syncBitcoinAddress()">Sync Bitcoin</button><span id="bitcoinSyncStatus" class="small" aria-live="polite"></span></section>
-    <section class="import-network"><h3>Solana</h3><p class="small">Fetches paginated confirmed history from public RPC. Older history may be unavailable from the provider.</p><div class="field"><label for="solanaAddress">Public Solana address</label><input id="solanaAddress" placeholder="Base58 public address" autocomplete="off"></div><button class="btn" onclick="syncSolanaAddress()">Sync Solana</button><span id="solanaSyncStatus" class="small" aria-live="polite"></span></section>
-  </div><p class="small import-help">Syncing is read-only. EVM sync asks for an Etherscan API key each time; it is not saved. Imported activity and classifications still need review.</p></details>
+  <section class="card import-flow import-sync-link"><div class="import-flow-summary-static"><span class="import-step">2</span><span class="import-summary-copy"><strong>Sync a wallet from the blockchain</strong><small>Paste an address and pull its full history, compare balances, fix differences and remove fake tokens</small></span></div><a class="btn" href="sync.html">Open Wallet Sync →</a></section>
   <section class="card section"><h2>Export or restore data</h2><p class="small">Download a transaction CSV, save a full workspace backup, or restore from a backup file.</p><div class="import-export-actions"><div><strong>Transactions</strong><span class="small">Export transaction rows as CSV.</span><button class="btn alt" onclick="csv()">Export transactions CSV</button></div><div><strong>Full workspace</strong><span class="small">Includes transactions, wallets, accounts and settings.</span><div class="row"><button class="btn alt" onclick="backup()">Download backup</button><label class="btn alt import-restore">Choose backup<input id="restore" type="file" accept=".json" hidden></label></div><p class="small" id="restoreStatus" aria-live="polite">A validation preview appears before any restore is applied.</p></div></div></section><section class="card section"><h2>Data integrity</h2><p class="small">Check for duplicate transaction identifiers, repeated import keys, missing journal references, and unbalanced entries. The check is read-only.</p><button class="btn alt" type="button" onclick="checkWorkspaceIntegrity()">Check workspace integrity</button></section>`);
   [document.querySelectorAll('.import-flow'),document.querySelectorAll('.import-subflow')].forEach(group=>{
     const panels=[...group];
@@ -2088,7 +2312,7 @@ function categories(){
   <div class="notice">Categories are descriptive classifications and do not determine tax treatment. Confirm classifications and reconciliation against your records.</div>`);
 }
 function render(){
-  ({transactions,accounts,reports,journal,tax,settings,wallets,pricing,assets,categories,'import-export':importExport}[page]||dashboard)();
+  ({transactions,accounts,reports,journal,tax,settings,wallets,pricing,assets,categories,'import-export':importExport,sync:walletSync}[page]||dashboard)();
   if(page==='index'&&location.hash){document.getElementById(location.hash.slice(1))?.scrollIntoView()}
 }
 ensureAccountingSchema();
