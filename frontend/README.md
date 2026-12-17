@@ -18,7 +18,8 @@ with sample CSVs. Local development only.
 ## Pages
 
 - `/login`: sign in, or create an account when the API allows sign-up.
-- `/`: your organizations; create a new one.
+- `/`: your organizations; create a new one, or import an Apna SubLedger backup
+  (see `docs/APNA_BACKUP_IMPORT.md`).
 - `/orgs/{id}`: wallets (add, start an Etherscan sync), exchange accounts (add, upload CSV),
   and recent import runs with added, duplicate and rejected counts.
 - `/orgs/{id}/review`: the review queue for one source. Filter by status, or by the legs of

@@ -5,7 +5,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell, Notice } from "../../../../components/AppShell";
 import { canWrite, useOrganization, useUser } from "../../../../components/session";
 import { api } from "../../../../lib/api";
-import { CHAINS, amount, chainName, dateTime, label, plainDecimal, shortAddress } from "../../../../lib/format";
+import { CHAINS, amount, chainName, dateTime, exchangeName, label, plainDecimal, shortAddress } from "../../../../lib/format";
 import { suggestBlockchain, suggestExchange } from "../../../../lib/suggest";
 import {
   type BlockchainEvent, CLASSIFICATIONS, type Classification, type ExchangeAccount, type ExchangeEvent,
@@ -191,7 +191,7 @@ function Review() {
 
   const sources = useMemo(() => [
     ...wallets.map((w) => ({ value: `wallet:${w.id}`, text: `${w.label || shortAddress(w.address)} · ${chainName(w.chain_id)}` })),
-    ...accounts.map((a) => ({ value: `exchange:${a.id}`, text: `${a.label} · ${a.exchange}` })),
+    ...accounts.map((a) => ({ value: `exchange:${a.id}`, text: `${a.label} · ${exchangeName(a.exchange)}` })),
   ], [wallets, accounts]);
 
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));

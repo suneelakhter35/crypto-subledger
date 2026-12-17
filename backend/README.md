@@ -91,6 +91,7 @@ Accountants and above can read the log; viewers cannot.
   `GET .../import-runs`) and event review (`PATCH .../blockchain/events/{id}`):
   see `docs/BLOCKCHAIN_INGESTION.md`. Sync needs `ETHERSCAN_API_KEY` on the server.
 - Exchange accounts, CSV uploads and exchange event review: see `docs/EXCHANGE_CSV_IMPORT.md`.
+- Importing an Apna SubLedger browser backup: see `docs/APNA_BACKUP_IMPORT.md`.
 
 ## Upgrading an existing database
 Migration `0003_auth_tenant_isolation` adds users, memberships and tokens. Organizations

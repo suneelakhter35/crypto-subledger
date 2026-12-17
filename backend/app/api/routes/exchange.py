@@ -68,6 +68,11 @@ def upload_csv(
     file: Annotated[UploadFile, File(description="CSV export from the exchange")],
 ):
     account = _account(db, organization_id, account_id)
+    if account.exchange == "apna":
+        raise HTTPException(
+            status_code=422,
+            detail="This account holds an imported Apna SubLedger backup. Upload exchange CSVs to an exchange account.",
+        )
     content = file.file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail=f"File is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
