@@ -1389,6 +1389,12 @@ function restoreHiddenToken(chainId,contract){
   if(!db.trustedTokens.some(item=>Number(item.chainId)===Number(chainId)&&item.contract===contract))db.trustedTokens.push({chainId:Number(chainId),contract,trustedAt:new Date().toISOString()});
   save();render();setSyncMessage(`Restored ${hidden.symbol||'token'} with ${restored} record${restored===1?'':'s'} and marked it as real.`,'ok');
 }
+function restoreOfficialTokens(chainId){
+  const official=db.hiddenTokens.filter(item=>Number(item.chainId)===Number(chainId)&&WalletSync.isOfficialContract(chainId,item.contract));
+  const names=official.map(item=>item.symbol).join(', ');
+  for(const item of official)restoreHiddenToken(chainId,item.contract);
+  setSyncMessage(`Restored ${names}. Press "Check balances" to read their on-chain quantities, then fetch missing prices on the Pricing page.`,'ok');
+}
 function selectSyncedWallet(id){syncState.selected=id;render()}
 function forgetSyncedWallet(id){
   const sync=syncRecord(id);if(!sync)return;
@@ -1401,12 +1407,15 @@ function syncStepBalances(sync){
   const network=syncNetwork(sync);
   const software=WalletSync.softwareBalances(db.transactions,sync.address,sync.chainId);
   if(!sync.onchain)return `<p class="small">Not checked yet. Press <b>Check balances</b> to read every token balance for this wallet from ${esc(network.name)}.</p>`;
-  const rows=WalletSync.compareBalances(software,sync.onchain.balances);
+  const likelyFake=new Set(fakeCandidatesFor(sync).filter(item=>item.verdict==='likely').map(item=>item.contract));
+  // A balance skipped as "suspected fake" by an older rule is stale once the token is no longer flagged.
+  const stored=Object.fromEntries(Object.entries(sync.onchain.balances).map(([key,value])=>[key,value.skipped&&!likelyFake.has(key)?{...value,error:'Not checked yet: press Check balances.',skipped:false}:value]));
+  const rows=WalletSync.compareBalances(software,stored);
   const body=rows.map(row=>{
     const contract=row.contract?`<a href="${network.explorer}/token/${esc(row.contract)}?a=${esc(sync.address)}" target="_blank" rel="noopener">${esc(row.contract.slice(0,8))}…${esc(row.contract.slice(-4))}</a>`:row.key==='native'?'Network coin':'—';
     const badge=row.status==='match'?statusBadge('Match','complete'):row.status==='difference'?statusBadge('Difference','warning'):statusBadge(row.error?'Not checked':'—','unavailable');
     const diff=row.difference===null?'—':`<span class="${row.status==='difference'?(row.difference>0?'positive-amount':'negative-amount'):''}">${row.difference>0?'+':''}${preciseQty(row.difference)}</span>`;
-    return `<tr><td><b>${esc(row.asset)}</b>${row.name?`<small class="sync-meta">${esc(row.name)}</small>`:''}</td><td>${contract}</td><td>${preciseQty(row.software)}</td><td>${row.onchain===null?`<small class="muted">${esc(row.error||'Not checked')}</small>`:preciseQty(row.onchain)}</td><td>${diff}</td><td>${badge}</td></tr>`;
+    return `<tr><td><b>${esc(row.asset)}</b>${row.contract&&WalletSync.isOfficialContract(sync.chainId,row.contract)?' <span class="tag official-tag">Official</span>':''}${row.contract&&likelyFake.has(row.contract)?' <span class="tag pending">Suspected fake</span>':''}${row.name?`<small class="sync-meta">${esc(row.name)}</small>`:''}</td><td>${contract}</td><td>${preciseQty(row.software)}</td><td>${row.onchain===null?`<small class="muted">${esc(row.error||'Not checked')}</small>`:preciseQty(row.onchain)}</td><td>${diff}</td><td>${badge}</td></tr>`;
   }).join('');
   const differences=rows.filter(row=>row.status==='difference').length;
   return `<p class="small">Checked ${new Date(sync.onchain.checkedAt).toLocaleString()} · ${rows.filter(row=>row.status==='match').length} match · <b>${differences}</b> with a difference. Difference = on-chain minus software.</p><div class="tablewrap"><table><thead><tr><th>ASSET</th><th>CONTRACT</th><th>IN SOFTWARE</th><th>ON CHAIN</th><th>DIFFERENCE</th><th>STATUS</th></tr></thead><tbody>${body}</tbody></table></div>`;
@@ -1440,9 +1449,11 @@ function syncStepFake(sync){
   const network=syncNetwork(sync);
   const candidates=fakeCandidatesFor(sync);
   const hidden=db.hiddenTokens.filter(item=>Number(item.chainId)===Number(sync.chainId));
+  const wronglyHidden=hidden.filter(item=>WalletSync.isOfficialContract(sync.chainId,item.contract));
+  const restoreBanner=wronglyHidden.length?`<div class="cause-card residual"><b>Real tokens were removed by mistake</b><p class="small">An earlier version wrongly treated ${wronglyHidden.map(item=>esc(item.symbol)).join(', ')} as fake because scammers sent this wallet zero-value transfers of the real token. These are the official contracts.</p><button type="button" class="btn" onclick="restoreOfficialTokens(${Number(sync.chainId)})">Restore ${wronglyHidden.map(item=>esc(item.symbol)).join(', ')}</button></div>`:'';
   const rows=candidates.map(item=>`<tr><td><input type="checkbox" class="fake-pick" value="${esc(item.contract)}" ${item.verdict==='likely'?'checked':''} aria-label="Select ${esc(item.symbol)}"></td><td><b>${esc(item.symbol||'?')}</b><small class="sync-meta">${esc(item.name)}</small></td><td><a href="${network.explorer}/token/${esc(item.contract)}" target="_blank" rel="noopener">${esc(item.contract.slice(0,8))}…${esc(item.contract.slice(-4))}</a></td><td>${item.records.length}</td><td><small>${item.reasons.map(esc).join('<br>')}</small></td><td>${item.verdict==='likely'?statusBadge('Likely fake','warning'):statusBadge('Review','unavailable')}</td><td><button type="button" class="link" onclick="trustToken(${Number(sync.chainId)},'${esc(item.contract)}')">Not fake</button></td></tr>`).join('');
   const hiddenRows=hidden.map(item=>`<tr><td><b>${esc(item.symbol||'?')}</b><small class="sync-meta">${esc(item.name)}</small></td><td>${esc(item.contract.slice(0,8))}…${esc(item.contract.slice(-4))}</td><td>${(item.records||[]).length}</td><td>${new Date(item.hiddenAt).toLocaleDateString()}</td><td><button type="button" class="link" onclick="restoreHiddenToken(${Number(item.chainId)},'${esc(item.contract)}')">Restore</button></td></tr>`).join('');
-  return `${candidates.length?`<div class="tablewrap"><table><thead><tr><th></th><th>TOKEN</th><th>CONTRACT</th><th>RECORDS</th><th>WHY IT LOOKS FAKE</th><th>VERDICT</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><div class="row cause-toolbar"><button type="button" class="btn warn" onclick="removeFakeTokens('${sync.id}')">Remove selected tokens</button><span class="small">"Likely fake" tokens are pre-selected. "Review" tokens are only suspicious: check them on the explorer first.</span></div>`:`<p class="small">${statusBadge('No suspicious tokens','complete')} in this wallet.</p>`}${hidden.length?`<details class="cause-card"><summary><span><b>Removed tokens</b> <span class="tag">${hidden.length}</span></span><small>Hidden from syncs and balances. Restore one if it was real.</small></summary><div class="tablewrap"><table><thead><tr><th>TOKEN</th><th>CONTRACT</th><th>RECORDS</th><th>REMOVED</th><th></th></tr></thead><tbody>${hiddenRows}</tbody></table></div></details>`:''}`;
+  return `${restoreBanner}${candidates.length?`<div class="tablewrap"><table><thead><tr><th></th><th>TOKEN</th><th>CONTRACT</th><th>RECORDS</th><th>WHY IT LOOKS FAKE</th><th>VERDICT</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><div class="row cause-toolbar"><button type="button" class="btn warn" onclick="removeFakeTokens('${sync.id}')">Remove selected tokens</button><span class="small">"Likely fake" tokens are pre-selected. "Review" tokens are only suspicious: check them on the explorer first.</span></div>`:`<p class="small">${statusBadge('No suspicious tokens','complete')} in this wallet.</p>`}${hidden.length?`<details class="cause-card"><summary><span><b>Removed tokens</b> <span class="tag">${hidden.length}</span></span><small>Hidden from syncs and balances. Restore one if it was real.</small></summary><div class="tablewrap"><table><thead><tr><th>TOKEN</th><th>CONTRACT</th><th>RECORDS</th><th>REMOVED</th><th></th></tr></thead><tbody>${hiddenRows}</tbody></table></div></details>`:''}`;
 }
 function walletSync(){
   if(syncState.selected&&!syncRecord(syncState.selected))syncState.selected=null;

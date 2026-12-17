@@ -1960,3 +1960,4 @@ input[type="file"] {
 @media (max-width: 700px) { .sync-form { grid-template-columns: 1fr; } .import-sync-link { flex-direction: column; align-items: stretch; } }
 .sync-meta { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .sync-address-link { font-family: "Geist Mono", ui-monospace, monospace; font-size: 13px; }
+.official-tag { background: var(--positive-soft); color: var(--positive-ink); border-color: var(--positive-line); }
