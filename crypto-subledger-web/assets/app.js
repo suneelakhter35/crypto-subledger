@@ -5,6 +5,7 @@ accounts:[['1000','Cash and fiat','Asset'],['1100','Crypto assets','Asset'],['12
 settings:{org:'My Crypto Business',currency:'USD',method:'FIFO',country:'US'}};
 let db=JSON.parse(localStorage.getItem(KEY)||'null')||JSON.parse(JSON.stringify(seed));
 if(!Array.isArray(db.journalEntries))db.journalEntries=[];
+if(!Array.isArray(db.wallets))db.wallets=[];
 if(!db.settings.country||db.settings.country==='Not configured'){
 db.settings.country='US';
 localStorage.setItem(KEY,JSON.stringify(db));
@@ -325,9 +326,18 @@ function shell(title,content){
   const isOverview=page==='index';
   const theme=document.documentElement.dataset.theme==='dark'?'dark':'light';
   const themeButton=`<button type="button" class="theme-toggle" id="themeToggle" aria-label="Switch to ${theme==='dark'?'light':'dark'} mode" aria-pressed="${theme==='dark'}" onclick="toggleTheme()"><span class="theme-toggle-track" aria-hidden="true"><svg class="theme-icon sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"></path></svg><svg class="theme-icon moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20.2 15.4A8.5 8.5 0 0 1 8.6 3.8 8.5 8.5 0 1 0 20.2 15.4Z"></path></svg><span class="theme-toggle-thumb"></span></span></button>`;
-  document.querySelector('#app').innerHTML=`<div class="shell"><aside class="side"><div class="brand">◈ Apna <span>SubLedger</span></div><nav class="nav" aria-label="Main navigation"><small>WORKSPACE</small>${nav.map(n=>`<a class="${page===n[0]?'active':''}" href="${n[2]}">${n[1]}</a>`).join('')}</nav><p class="small side-foot">Private local workspace<br>Data stays in this browser</p></aside><main><header class="top"><div class="top-title"><div class="kicker">${isOverview?'PORTFOLIO OVERVIEW':'CRYPTO ACCOUNTING WORKSPACE'}</div><h1>${title}</h1><div class="muted">${esc(db.settings.org)}${isOverview?'':` · ${db.settings.currency}`}</div></div><div class="top-actions">${themeButton}${isOverview?'<span class="sync-status"><span aria-hidden="true">●</span> Private · Local</span>':'<span class="pill">● Local workspace</span>'}</div></header>${content}<div class="foot">Prototype only · Data stays in this browser · Back up regularly.</div></main></div>`;
+  document.querySelector('#app').innerHTML=`<div class="shell"><aside class="side"><div class="brand">◈ Apna <span>SubLedger</span></div><nav class="nav" aria-label="Main navigation"><small>WORKSPACE</small>${nav.map(n=>`<a class="${page===n[0]?'active':''}" ${page===n[0]?'aria-current="page"':''} href="${n[2]}">${n[1]}</a>`).join('')}</nav><p class="small side-foot">Private local workspace<br>Data stays in this browser</p></aside><main><header class="top"><div class="top-title"><div class="kicker">${isOverview?'PORTFOLIO OVERVIEW':'CRYPTO ACCOUNTING WORKSPACE'}</div><h1>${title}</h1><div class="muted">${esc(db.settings.org)}${isOverview?'':` · ${db.settings.currency}`}</div></div><div class="top-actions">${themeButton}${isOverview?'<span class="sync-status"><span aria-hidden="true">●</span> Private · Local</span>':'<span class="pill">● Local workspace</span>'}</div></header>${content}<div class="foot">Prototype only · Data stays in this browser · Back up regularly.</div></main></div>`;
 }
-function table(rows){return `<div class="tablewrap"><table><thead><tr><th>DATE</th><th>ASSET</th><th>TYPE</th><th>CATEGORY</th><th>QUANTITY</th><th>UNIT PRICE</th><th>VALUE</th><th>FEE</th><th>REVIEW</th><th>ACCOUNTING</th><th>RECONCILIATION</th><th></th></tr></thead><tbody>${rows.length?rows.map(t=>`<tr><td>${esc(t.date)}</td><td><b>${esc(t.asset)}</b></td><td>${esc(t.type)}</td><td>${esc(transactionCategory(t))}</td><td>${t.qty}</td><td title="${esc(t.priceSource||'')}">${money(t.price)}</td><td class="${flowDirection(t)==='in'?'positive-amount':flowDirection(t)==='out'?'negative-amount':''}">${money(val(t))}</td><td>${esc(feeDisplay(t))}</td><td><span class="tag ${t.status==='Reviewed'?'':'pending'}">${esc(t.status||'Needs review')}</span></td><td><span class="tag ${journalStatus(t).startsWith('Posted')?'':'pending'}">${esc(journalStatus(t))}</span></td><td><button type="button" class="reconcile-toggle ${t.reconciled===true?'reconciled':'unreconciled'}" aria-pressed="${t.reconciled===true}" title="${t.reconciled===true?'Click to mark as not reconciled':'Click to mark as reconciled'}" onclick="toggleReconciliation(${Number(t.id)})"><span aria-hidden="true">●</span> ${t.reconciled===true?'Reconciled':'Not reconciled'}</button></td><td><div class="table-actions"><button class="btn alt" onclick="editTransaction(${Number(t.id)})">Edit</button><button class="btn alt" onclick="categorizeTransaction(${Number(t.id)})">Categorize</button><button class="btn alt" onclick="review(${Number(t.id)})">Review</button><button class="btn warn" onclick="removeTx(${Number(t.id)})">×</button></div></td></tr>`).join(''):'<tr><td colspan="12">No transactions yet.</td></tr>'}</tbody></table></div>`}
+function table(rows,selectable=false,transactionIndices=null){
+  const indices=selectable?(transactionIndices||new Map(db.transactions.map((tx,index)=>[tx,index]))):null;
+  const selectionHeading=selectable?'<th class="transaction-select-cell">SELECT</th>':'';
+  const columns=selectable?13:12;
+  const bodyRows=rows.length?rows.map(t=>{
+    const selectionCell=selectable?`<td class="transaction-select-cell"><input type="checkbox" class="transaction-select" data-transaction-index="${indices.get(t)}" aria-label="Select ${esc(t.date)} ${esc(t.asset)} ${esc(t.type)} transaction"></td>`:'';
+    return `<tr>${selectionCell}<td>${esc(t.date)}</td><td><b>${esc(t.asset)}</b></td><td>${esc(t.type)}</td><td>${esc(transactionCategory(t))}</td><td>${t.qty}</td><td title="${esc(t.priceSource||'')}">${money(t.price)}</td><td class="${flowDirection(t)==='in'?'positive-amount':flowDirection(t)==='out'?'negative-amount':''}">${money(val(t))}</td><td>${esc(feeDisplay(t))}</td><td><span class="tag ${t.status==='Reviewed'?'':'pending'}">${esc(t.status||'Needs review')}</span></td><td><span class="tag ${journalStatus(t).startsWith('Posted')?'':'pending'}">${esc(journalStatus(t))}</span></td><td><button type="button" class="reconcile-toggle ${t.reconciled===true?'reconciled':'unreconciled'}" aria-pressed="${t.reconciled===true}" title="${t.reconciled===true?'Click to mark as not reconciled':'Click to mark as reconciled'}" onclick="toggleReconciliation(${Number(t.id)})"><span aria-hidden="true">●</span> ${t.reconciled===true?'Reconciled':'Not reconciled'}</button></td><td><div class="table-actions"><button class="btn alt" onclick="editTransaction(${Number(t.id)})">Edit</button><button class="btn alt" onclick="categorizeTransaction(${Number(t.id)})">Categorize</button><button class="btn alt" onclick="review(${Number(t.id)})">Review</button><button class="btn warn" onclick="removeTx(${Number(t.id)})">×</button></div></td></tr>`;
+  }).join(''):`<tr><td colspan="${columns}">No transactions yet.</td></tr>`;
+  return `<div class="tablewrap"><table><thead><tr>${selectionHeading}<th>DATE</th><th>ASSET</th><th>TYPE</th><th>CATEGORY</th><th>QUANTITY</th><th>UNIT PRICE</th><th>VALUE</th><th>FEE</th><th>REVIEW</th><th>ACCOUNTING</th><th>RECONCILIATION</th><th></th></tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+}
 function add(){
   document.querySelector('#modal')?.remove();
   document.body.insertAdjacentHTML('beforeend',`<dialog id="modal"><form id="txform"><h2>Add transaction</h2><div class="formgrid">
@@ -466,14 +476,22 @@ function walletSourceGroups(transactions){
   const groups=new Map();
   for(const tx of transactions.filter(isWalletActivity)){
     const source=String(tx.source||''),key=String(tx.accountId||`${source}:${tx.wallet||''}`);
-    const group=groups.get(key)||{label:walletSourceName(tx),type:source.startsWith('exchange-')?'Exchange':'Wallet / network',count:0};
-    group.count++;groups.set(key,group);
+    const group=groups.get(key)||{label:walletSourceName(tx),type:source.startsWith('exchange-')?'Exchange':'Wallet / network',count:0,normalTxHashes:new Set(),normalUnlinked:0,internalTransfers:0,erc20Events:0,otherEtherscanRecords:0};
+    group.count++;
+    if(source.startsWith('etherscan-')){
+      if(source.endsWith('-native')){
+        if(tx.txHash)group.normalTxHashes.add(String(tx.txHash).toLowerCase());else group.normalUnlinked++;
+      }else if(source.endsWith('-internal'))group.internalTransfers++;
+      else if(source.endsWith('-erc20'))group.erc20Events++;
+      else group.otherEtherscanRecords++;
+    }
+    groups.set(key,group);
   }
   return [...groups.values()];
 }
 function marketPriceFor(asset){
   const record=db.marketPrices?.[String(asset||'').toUpperCase()];
-  return record&&record.currency===db.settings.currency&&Number.isFinite(Number(record.price))?record:null;
+  return record?.source==='Binance'&&record.currency===db.settings.currency&&Number.isFinite(Number(record.price))?record:null;
 }
 function dashboardFlow(rows){
   const now=new Date(),months=[];
@@ -516,6 +534,14 @@ function dashboard(){
     const sourceLabel=item.sources.join(', ');
     return `<tr><td><span class="asset-inline"><span class="coin-icon">${esc(item.asset.slice(0,1))}</span><span><b>${esc(item.asset)}</b><small>${esc(sourceLabel||'Tracked activity')}</small></span></span></td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${price?money(price.price):'—'}</td><td>${value===null?'—':money(value)}</td><td>${allocation}</td></tr>`;
   }).join(''):'<tr><td colspan="5" class="empty-state">Add or import transactions to see estimated asset balances here.</td></tr>';
+  const walletBalanceRows=db.wallets.length?db.wallets.map(wallet=>{
+    const id=Number(wallet.id),network=walletProfileNetwork(wallet),software=walletSoftwareBalance(wallet),snapshot=walletApiBalanceSnapshot(wallet);
+    const token=String(wallet.token||network?.nativeAsset||'').trim();
+    const difference=snapshot?snapshot.balance-software.qty:null;
+    const differenceLabel=snapshot?`${difference>0?'+':''}${quantity(difference)} ${esc(token)}`:'—';
+    const varianceLabel=!snapshot?'—':!software.count?'N/A · no imported activity':software.qty===0?'N/A · software balance is zero':`${difference/Math.abs(software.qty)>0?'+':''}${(difference/Math.abs(software.qty)*100).toFixed(2)}% vs software`;
+    return `<tr><td><b>${esc(wallet.name)}</b><small class="wallet-balance-detail">${esc(token)} · ${esc(network?.name||wallet.network)}</small></td><td>${quantity(software.qty)} ${esc(token)}${software.count?'':'<small class="wallet-balance-detail">No matching imported activity</small>'}</td><td><span id="overview-wallet-api-${id}">${snapshot?`${quantity(snapshot.balance)} ${esc(token)}`:'Not checked'}</span><small class="wallet-balance-detail" id="overview-wallet-status-${id}" aria-live="polite"></small></td><td><span class="wallet-balance-difference">${differenceLabel}</span><small class="wallet-balance-detail">${esc(varianceLabel)}</small></td><td><span id="overview-wallet-checked-${id}">${snapshot?`Checked ${new Date(snapshot.checkedAt).toLocaleString()}`:'Not checked yet'}</span></td><td><button class="btn alt" type="button" onclick="checkWalletApiBalance(${id})">Check on-chain</button></td></tr>`;
+  }).join(''):'<tr><td colspan="6" class="empty-state">No wallet profiles yet. <a href="wallets.html">Add a wallet in Wallets →</a></td></tr>';
   const chartStart=new Date();chartStart.setDate(1);chartStart.setMonth(chartStart.getMonth()-5);
   const chartStartKey=`${chartStart.getFullYear()}-${String(chartStart.getMonth()+1).padStart(2,'0')}`;
   const rangeRows=filtered.filter(tx=>String(tx.date||'').slice(0,7)>=chartStartKey);
@@ -546,6 +572,12 @@ function dashboard(){
       <section class="card metric-card"><span class="metric-label">Reconciled activity</span><strong class="metric">${reconciledCount} <span class="metric-denominator">/ ${filtered.length}</span></strong><span class="metric-note">${reconciliationPercent}% of selected activity</span></section>
       <section class="card metric-card"><span class="metric-label">Posted to ledger</span><strong class="metric">${postedCount} <span class="metric-denominator">/ ${filtered.length}</span></strong><span class="metric-note">${filtered.length-postedCount} pending accounting review</span></section>
     </div>
+    <section class="card dashboard-card overview-wallet-balances" id="wallet-balances">
+      <div class="section-heading"><div><span class="section-eyebrow">WALLET RECONCILIATION</span><h2>Wallet balances</h2><p class="small">Software balance is calculated from imported activity. On-chain balance is the latest read-only network check.</p></div><div class="table-actions"><button class="btn alt" id="refreshAllWalletBalances" type="button" ${db.wallets.length?'':'disabled'} onclick="checkAllWalletApiBalances()">Refresh all</button><a class="subtle-link" href="wallets.html">Manage wallets →</a></div></div>
+      <div class="tablewrap"><table class="dashboard-table"><thead><tr><th>WALLET / TOKEN</th><th>SOFTWARE BALANCE</th><th>ON-CHAIN BALANCE</th><th>DIFFERENCE / VARIANCE</th><th>LAST CHECK</th><th>ACTION</th></tr></thead><tbody>${walletBalanceRows}</tbody></table></div>
+      <p class="chart-footnote">Difference is on-chain minus software. Variance is the signed difference as a percentage of the absolute software balance; it is unavailable without imported activity or when software balance is zero. Imported history may be incomplete.</p>
+      <p class="small" id="overview-wallet-bulk-status" aria-live="polite"></p>
+    </section>
     <section class="card dashboard-card holdings-card portfolio-holdings" id="assets">
       <div class="section-heading"><div><span class="section-eyebrow">ASSET ALLOCATION</span><h2>Portfolio holdings</h2><p class="small">Estimated net units and current value from recorded activity.</p></div><a class="subtle-link" href="assets.html">View all assets →</a></div>
       <div class="tablewrap"><table class="dashboard-table"><thead><tr><th>ASSET</th><th>QUANTITY</th><th>UNIT PRICE (${esc(db.settings.currency)})</th><th>EST. VALUE (${esc(db.settings.currency)})</th><th>ALLOCATION</th></tr></thead><tbody>${holdingRows}</tbody></table></div>
@@ -581,16 +613,34 @@ function transactions(){
     if(transactionTab==='unpriced')return db.transactions.filter(t=>!(Number(t.price)>0));
     return db.transactions;
   };
+  const transactionIndexByReference=new Map(db.transactions.map((tx,index)=>[tx,index]));
+  const selectedTransactionIndices=new Set();
+  let visibleTransactions=[];
   const assetOptions=[...new Set(db.transactions.map(tx=>String(tx.asset||'').trim().toUpperCase()).filter(Boolean))].sort();
   const typeOptions=[...new Set(db.transactions.map(tx=>String(tx.type||'').trim()).filter(Boolean))].sort();
   const categoryOptions=[...new Set(db.transactions.map(transactionCategory))].sort();
   const sorted=[...filteredByTab()].sort((a,b)=>String(b.date).localeCompare(String(a.date)));
   shell('Transactions',`<section class="card"><div class="head"><div><h2>Transaction register</h2><div class="small">Add, review, categorize, and manually reconcile records against your records.</div></div><div class="row"><button class="btn" onclick="add()">+ Add</button></div></div>
   <nav class="transaction-tabs" aria-label="Transaction sections">${tabs.map(([tab,label])=>`<button type="button" class="${transactionTab===tab?'active':''}" onclick="setTransactionTab('${tab}')">${esc(label)} <span>${countFor(tab)}</span></button>`).join('')}</nav>
-  <div class="filter-grid"><label>Search<input id="transactionSearch" placeholder="Asset, type, date"></label><label>Asset<select id="transactionAsset"><option value="">All assets</option>${assetOptions.map(asset=>`<option value="${esc(asset)}">${esc(asset)}</option>`).join('')}</select></label><label>Type<select id="transactionType"><option value="">All types</option>${typeOptions.map(type=>`<option value="${esc(type)}">${esc(type)}</option>`).join('')}</select></label><label>Category<select id="transactionCategoryFilter"><option value="">All categories</option>${categoryOptions.map(category=>`<option value="${esc(category)}">${esc(category)}</option>`).join('')}</select></label><label>Review status<select id="transactionStatus"><option value="">All statuses</option><option>Needs review</option><option>Reviewed</option></select></label><label>Reconciliation<select id="transactionReconciliation"><option value="">All</option><option value="yes">Reconciled</option><option value="no">Not reconciled</option></select></label><label>From date<input id="transactionFrom" type="date"></label><label>To date<input id="transactionTo" type="date"></label></div>
-  <p id="transactionSummary" class="small" aria-live="polite"></p><div id="table">${table(sorted)}</div></section>`);
+  <div class="filter-grid"><label>Search<input id="transactionSearch" placeholder="Asset, type, date"></label><label>Wallet address<input id="transactionWalletAddress" placeholder="Paste full or partial address" autocomplete="off"></label><label>Asset<select id="transactionAsset"><option value="">All assets</option>${assetOptions.map(asset=>`<option value="${esc(asset)}">${esc(asset)}</option>`).join('')}</select></label><label>Type<select id="transactionType"><option value="">All types</option>${typeOptions.map(type=>`<option value="${esc(type)}">${esc(type)}</option>`).join('')}</select></label><label>Category<select id="transactionCategoryFilter"><option value="">All categories</option>${categoryOptions.map(category=>`<option value="${esc(category)}">${esc(category)}</option>`).join('')}</select></label><label>Review status<select id="transactionStatus"><option value="">All statuses</option><option>Needs review</option><option>Reviewed</option></select></label><label>Reconciliation<select id="transactionReconciliation"><option value="">All</option><option value="yes">Reconciled</option><option value="no">Not reconciled</option></select></label><label>From date<input id="transactionFrom" type="date"></label><label>To date<input id="transactionTo" type="date"></label></div>
+  <p id="transactionSummary" class="small" aria-live="polite"></p><div class="transaction-bulk-toolbar" role="group" aria-label="Bulk reconciliation"><label class="transaction-select-all"><input id="selectAllTransactions" type="checkbox">Select all shown</label><span id="transactionSelectionCount" class="small" aria-live="polite">0 selected</span><span class="transaction-selection-scope small">Selection applies to the current tab and filters.</span><button id="clearTransactionSelection" class="btn alt" type="button" disabled>Clear selection</button><button id="reconcileSelectedTransactions" class="btn" type="button" disabled>Reconcile selected</button><span id="transactionBulkStatus" class="small transaction-selection-status" aria-live="polite"></span></div><div id="table">${table(sorted,true,transactionIndexByReference)}</div></section>`);
+  const updateSelectionControls=()=>{
+    const count=selectedTransactionIndices.size;
+    const selectAll=document.getElementById('selectAllTransactions');
+    const clear=document.getElementById('clearTransactionSelection');
+    const reconcile=document.getElementById('reconcileSelectedTransactions');
+    const allSelected=visibleTransactions.length>0&&visibleTransactions.every(tx=>selectedTransactionIndices.has(transactionIndexByReference.get(tx)));
+    const someSelected=visibleTransactions.some(tx=>selectedTransactionIndices.has(transactionIndexByReference.get(tx)));
+    selectAll.checked=allSelected;
+    selectAll.indeterminate=someSelected&&!allSelected;
+    selectAll.disabled=!visibleTransactions.length;
+    document.getElementById('transactionSelectionCount').textContent=`${count} selected`;
+    clear.disabled=count===0;
+    reconcile.disabled=!visibleTransactions.some(tx=>selectedTransactionIndices.has(transactionIndexByReference.get(tx))&&tx.reconciled!==true);
+  };
   const updateTable=()=>{
     const query=document.getElementById('transactionSearch').value.trim().toLowerCase();
+    const walletAddress=document.getElementById('transactionWalletAddress').value.trim().toLowerCase();
     const asset=document.getElementById('transactionAsset').value;
     const type=document.getElementById('transactionType').value;
     const category=document.getElementById('transactionCategoryFilter').value;
@@ -600,7 +650,9 @@ function transactions(){
     const to=document.getElementById('transactionTo').value;
     const results=filteredByTab().filter(tx=>{
       const haystack=[tx.asset,tx.type,transactionCategory(tx),tx.date,tx.wallet,tx.source].join(' ').toLowerCase();
+      const walletFields=[tx.wallet,tx.from,tx.to].map(value=>String(value||'').trim().toLowerCase());
       return (!query||haystack.includes(query))&&
+        (!walletAddress||walletFields.some(value=>value.includes(walletAddress)))&&
         (!asset||String(tx.asset||'').toUpperCase()===asset)&&
         (!type||tx.type===type)&&
         (!category||transactionCategory(tx)===category)&&
@@ -609,10 +661,47 @@ function transactions(){
         (!from||String(tx.date||'')>=from)&&
         (!to||String(tx.date||'')<=to);
     }).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
-    document.getElementById('table').innerHTML=table(results);
+    const visibleIndices=new Set(results.map(tx=>transactionIndexByReference.get(tx)));
+    for(const index of selectedTransactionIndices)if(!visibleIndices.has(index))selectedTransactionIndices.delete(index);
+    visibleTransactions=results;
+    document.getElementById('table').innerHTML=table(results,true,transactionIndexByReference);
+    document.querySelectorAll('.transaction-select').forEach(input=>{input.checked=selectedTransactionIndices.has(Number(input.dataset.transactionIndex))});
     document.getElementById('transactionSummary').textContent=`Showing ${results.length} of ${filteredByTab().length} transactions in this section.`;
+    updateSelectionControls();
   };
-  ['transactionSearch','transactionAsset','transactionType','transactionCategoryFilter','transactionStatus','transactionReconciliation','transactionFrom','transactionTo'].forEach(id=>{
+  document.getElementById('table').addEventListener('change',event=>{
+    const input=event.target.closest('.transaction-select');
+    if(!input)return;
+    const index=Number(input.dataset.transactionIndex);
+    if(input.checked)selectedTransactionIndices.add(index);else selectedTransactionIndices.delete(index);
+    document.getElementById('transactionBulkStatus').textContent='';
+    updateSelectionControls();
+  });
+  document.getElementById('selectAllTransactions').addEventListener('change',event=>{
+    for(const tx of visibleTransactions){
+      const index=transactionIndexByReference.get(tx);
+      if(event.currentTarget.checked)selectedTransactionIndices.add(index);else selectedTransactionIndices.delete(index);
+    }
+    document.getElementById('transactionBulkStatus').textContent='';
+    updateTable();
+  });
+  document.getElementById('clearTransactionSelection').addEventListener('click',()=>{
+    selectedTransactionIndices.clear();
+    document.getElementById('transactionBulkStatus').textContent='';
+    updateTable();
+  });
+  document.getElementById('reconcileSelectedTransactions').addEventListener('click',()=>{
+    const targets=Array.from(selectedTransactionIndices,index=>db.transactions[index]).filter(tx=>tx&&tx.reconciled!==true);
+    if(!targets.length)return;
+    if(!confirm(`Mark ${targets.length} selected transaction${targets.length===1?'':'s'} as reconciled? Continue only if you have checked them against your records.`))return;
+    const reconciledAt=new Date().toISOString();
+    targets.forEach(tx=>{tx.reconciled=true;tx.reconciledAt=reconciledAt});
+    selectedTransactionIndices.clear();
+    save();
+    updateTable();
+    document.getElementById('transactionBulkStatus').textContent=`Marked ${targets.length} transaction${targets.length===1?'':'s'} as reconciled.`;
+  });
+  ['transactionSearch','transactionWalletAddress','transactionAsset','transactionType','transactionCategoryFilter','transactionStatus','transactionReconciliation','transactionFrom','transactionTo'].forEach(id=>{
     document.getElementById(id).addEventListener('input',updateTable);
     document.getElementById(id).addEventListener('change',updateTable);
   });
@@ -655,120 +744,197 @@ function addImported(tx){
   db.transactions.push({...tx,category:tx.category||defaultCategory(tx.type),reconciled:false,id:Date.now()+Math.floor(Math.random()*100000),sourceKey:key,status:'Needs review'});
   return true;
 }
-const defaultCoinGeckoIds={BTC:'bitcoin',ETH:'ethereum',SOL:'solana',BNB:'binancecoin',USDT:'tether',USDC:'usd-coin',XRP:'ripple',ADA:'cardano',DOGE:'dogecoin',LTC:'litecoin',AVAX:'avalanche-2',DOT:'polkadot',TRX:'tron',LINK:'chainlink'};
 function priceQuote(currency){
-  const quote=String(currency||'').toLowerCase();
-  return ['usd','pkr','eur','gbp','cad','aud'].includes(quote)?quote:'';
+  const quote=String(currency||'').toUpperCase();
+  return ['USD','PKR','EUR','GBP','CAD','AUD'].includes(quote)?quote:'';
 }
-function coinGeckoIdFor(asset){
-  const ticker=String(asset||'').trim().toUpperCase();
-  const custom=db.settings.coingeckoIds||{};
-  const id=custom[ticker]||defaultCoinGeckoIds[ticker]||'';
-  if(!/^[a-z0-9-]+$/i.test(id))throw Error(`No CoinGecko ID configured for ${ticker}. Add TICKER=coin-id in Pricing.`);
-  return String(id).toLowerCase();
+function binanceBaseAsset(asset){
+  const ticker=String(asset||'').normalize('NFC').trim().toUpperCase();
+  const custom=db.settings.binanceSymbols||{};
+  const base=String(custom[ticker]||ticker).toUpperCase();
+  if(!custom[ticker]&&/[^\x00-\x7f]/.test(ticker)){
+    const characters=[...new Set([...ticker].filter(character=>character.codePointAt(0)>0x7f).map(character=>`U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4,'0')}`))];
+    throw Error(`Ticker contains non-ASCII/lookalike characters (${characters.join(', ')}). Verify its token contract before adding an exact ticker mapping; it is not assumed to be ETH.`);
+  }
+  if(!/^[A-Z0-9]{2,20}$/.test(base))throw Error(`No Binance base-asset symbol configured for ${ticker}. Add an exact ${ticker}=BINANCE_SYMBOL mapping in Pricing only after verifying the asset.`);
+  return base;
 }
-async function coinGeckoJson(path,params,apiKey=''){
-  const url=new URL(`https://api.coingecko.com/api/v3/${path}`);
+async function binanceJson(path,params){
+  const url=new URL(`https://api.binance.com/api/v3/${path}`);
   Object.entries(params||{}).forEach(([key,value])=>url.searchParams.set(key,String(value)));
-  const response=await fetch(url.toString(),{headers:apiKey?{'x-cg-demo-api-key':apiKey}:{}});
+  const response=await fetch(url.toString());
   const data=await response.json();
   if(!response.ok){
-    const detail=data.status?.error_message||(typeof data.error==='string'?data.error:data.error?.message)||`HTTP ${response.status}`;
-    if(response.status===401)throw Error(`CoinGecko rejected the request. Enter a valid Demo API key for historical pricing. ${detail}`);
-    throw Error(`CoinGecko request failed: ${detail}`);
+    const error=Error(`Binance request failed: ${data.msg||`HTTP ${response.status}`}`);
+    error.binanceCode=data.code;
+    throw error;
   }
   return data;
 }
-async function coinGeckoDailyPrice(asset,date,quote,apiKey){
-  const id=coinGeckoIdFor(asset);
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||''))||!Number.isFinite(Date.parse(`${date}T00:00:00Z`)))throw Error('Invalid transaction date');
-  if(Date.parse(`${date}T00:00:00Z`)>Date.now())throw Error('Cannot fetch a historical price for a future date');
-  const data=await coinGeckoJson(`coins/${encodeURIComponent(id)}/history`,{date,localization:'false'},apiKey);
-  const price=Number(data.market_data?.current_price?.[quote]);
-  if(!Number.isFinite(price)||price<=0)throw Error('No historical price available for that asset, date, and currency');
+function binanceDateMillis(date){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))throw Error(`Invalid transaction date: ${date}`);
+  const value=Date.parse(`${date}T00:00:00Z`);
+  if(!Number.isFinite(value)||new Date(value).toISOString().slice(0,10)!==date)throw Error(`Invalid transaction date: ${date}`);
+  if(value>Date.now())throw Error(`Cannot fetch a historical price for future date ${date}`);
+  return value;
+}
+function binanceInvalidPair(error){
+  return error?.binanceCode===-1121;
+}
+async function firstBinancePair(symbols,fetchPrice){
+  const failures=[];
+  for(const symbol of [...new Set(symbols)]){
+    try{return{symbol,prices:await fetchPrice(symbol)}}
+    catch(error){
+      if(!binanceInvalidPair(error))throw error;
+      failures.push(symbol);
+    }
+  }
+  const error=Error(`No Binance spot pair found (${failures.join(', ')}).`);
+  error.noBinancePair=true;
+  throw error;
+}
+function binanceDateRange(dates){
+  let start=Infinity,end=-Infinity;
+  for(const date of dates){
+    const value=binanceDateMillis(date);
+    start=Math.min(start,value);
+    end=Math.max(end,value);
+  }
+  return{start,end:end+86400000-1};
+}
+async function binanceHistoricalPair(symbol,range){
+  const day=86400000,prices=new Map();
+  for(let start=range.start;start<=range.end;){
+    const end=Math.min(range.end,start+1000*day-1);
+    const rows=await binanceJson('klines',{symbol,interval:'1d',startTime:start,endTime:end,limit:1000});
+    if(!Array.isArray(rows))throw Error(`Binance returned invalid daily candles for ${symbol}.`);
+    for(const row of rows){
+      const timestamp=Number(row?.[0]),price=Number(row?.[4]);
+      if(Number.isFinite(timestamp)&&Number.isFinite(price)&&price>0)prices.set(new Date(timestamp).toISOString().slice(0,10),price);
+    }
+    start=end+1;
+  }
+  return prices;
+}
+async function binanceCurrentPair(symbol){
+  const data=await binanceJson('ticker/price',{symbol});
+  const price=Number(data.price);
+  if(!Number.isFinite(price)||price<=0)throw Error(`Binance returned no valid current price for ${symbol}.`);
   return price;
 }
-async function coinGeckoCurrentPrices(assets,quote,apiKey){
-  const ids=[...new Set(assets.map(asset=>coinGeckoIdFor(asset)))];
-  if(!ids.length)return{};
-  const data=await coinGeckoJson('simple/price',{ids:ids.join(','),vs_currencies:quote,include_last_updated_at:'true'},apiKey);
-  return data;
+async function binanceHistoricalPrices(asset,dates,currency){
+  const quote=priceQuote(currency);
+  if(!quote)throw Error(`Binance pricing does not support ${currency}. Choose USD, PKR, EUR, GBP, CAD or AUD in Settings.`);
+  const base=binanceBaseAsset(asset),range=binanceDateRange(dates);
+  if(base===quote)return new Map(dates.map(date=>[date,{price:1,symbol:`${base} (same currency)`}]));
+  if(quote==='USD'){
+    if(base==='USDT'||base==='USD')return new Map(dates.map(date=>[date,{price:1,symbol:`${base} (USD peg)`}]));
+    const result=await firstBinancePair([`${base}USDT`,`${base}USDC`,`${base}FDUSD`],symbol=>binanceHistoricalPair(symbol,range));
+    return new Map([...result.prices].map(([date,price])=>[date,{price,symbol:result.symbol}]));
+  }
+  try{
+    const direct=await firstBinancePair([`${base}${quote}`],symbol=>binanceHistoricalPair(symbol,range));
+    return new Map([...direct.prices].map(([date,price])=>[date,{price,symbol:direct.symbol}]));
+  }catch(error){
+    if(!error.noBinancePair)throw error;
+  }
+  const baseResult=base==='USD'||base==='USDT'
+    ?{symbol:`${base} (USD peg)`,prices:new Map(dates.map(date=>[date,1]))}
+    :await firstBinancePair([`${base}USDT`,`${base}USDC`],symbol=>binanceHistoricalPair(symbol,range));
+  let quoteResult,quoteIsInverse=false;
+  try{quoteResult=await firstBinancePair([`${quote}USDT`],symbol=>binanceHistoricalPair(symbol,range))}
+  catch(error){
+    if(!error.noBinancePair)throw error;
+    quoteResult=await firstBinancePair([`USDT${quote}`],symbol=>binanceHistoricalPair(symbol,range));
+    quoteIsInverse=true;
+  }
+  const result=new Map();
+  for(const date of dates){
+    const basePrice=baseResult.prices.get(date),quotePrice=quoteResult.prices.get(date);
+    if(Number.isFinite(basePrice)&&Number.isFinite(quotePrice)&&quotePrice>0){
+      result.set(date,{price:quoteIsInverse?basePrice*quotePrice:basePrice/quotePrice,symbol:`${baseResult.symbol} / ${quoteResult.symbol}`});
+    }
+  }
+  return result;
 }
-function saveCoinGeckoMappings(){
-  const input=document.getElementById('coinGeckoMappings'),status=document.getElementById('coinGeckoMappingStatus');
+async function binanceCurrentPrice(asset,currency){
+  const quote=priceQuote(currency);
+  if(!quote)throw Error(`Binance pricing does not support ${currency}. Choose USD, PKR, EUR, GBP, CAD or AUD in Settings.`);
+  const base=binanceBaseAsset(asset);
+  if(base===quote||((base==='USD'||base==='USDT')&&quote==='USD'))return{price:1,symbol:`${base} (USD peg)`};
+  if(quote==='USD'){
+    const result=await firstBinancePair([`${base}USDT`,`${base}USDC`,`${base}FDUSD`],binanceCurrentPair);
+    return{price:result.prices,symbol:result.symbol};
+  }
+  try{
+    const direct=await firstBinancePair([`${base}${quote}`],binanceCurrentPair);
+    return{price:direct.prices,symbol:direct.symbol};
+  }catch(error){
+    if(!error.noBinancePair)throw error;
+  }
+  const baseResult=(base==='USD'||base==='USDT')
+    ?{symbol:`${base} (USD peg)`,prices:1}
+    :await firstBinancePair([`${base}USDT`,`${base}USDC`],binanceCurrentPair);
+  let quoteResult,quoteIsInverse=false;
+  try{quoteResult=await firstBinancePair([`${quote}USDT`],binanceCurrentPair)}
+  catch(error){
+    if(!error.noBinancePair)throw error;
+    quoteResult=await firstBinancePair([`USDT${quote}`],binanceCurrentPair);
+    quoteIsInverse=true;
+  }
+  return{price:quoteIsInverse?baseResult.prices*quoteResult.prices:baseResult.prices/quoteResult.prices,symbol:`${baseResult.symbol} / ${quoteResult.symbol}`};
+}
+function saveBinanceSymbols(){
+  const input=document.getElementById('binanceSymbols'),status=document.getElementById('binanceSymbolStatus');
   const mappings={};
   try{
     for(const entry of input.value.split(/[,\n;]/).map(value=>value.trim()).filter(Boolean)){
-      const match=entry.match(/^([A-Z0-9._-]+)\s*=\s*([a-z0-9-]+)$/i);
-      if(!match)throw Error(`Invalid mapping "${entry}". Use TICKER=coin-id.`);
-      mappings[match[1].toUpperCase()]=match[2].toLowerCase();
+      const match=entry.match(/^([^=]{1,100})\s*=\s*([A-Z0-9]{2,20})$/i);
+      if(!match)throw Error(`Invalid mapping "${entry}". Use an exact asset ticker=BINANCE_SYMBOL.`);
+      const ticker=match[1].normalize('NFC').trim().toUpperCase();
+      if(!ticker||/[\u0000-\u001f]/.test(ticker))throw Error(`Invalid asset ticker in mapping "${entry}".`);
+      mappings[ticker]=match[2].toUpperCase();
     }
-    db.settings.coingeckoIds=mappings;save();
-    status.textContent=`Saved ${Object.keys(mappings).length} custom CoinGecko mapping${Object.keys(mappings).length===1?'':'s'}.`;
+    db.settings.binanceSymbols=mappings;save();
+    status.textContent=`Saved ${Object.keys(mappings).length} custom Binance symbol mapping${Object.keys(mappings).length===1?'':'s'}.`;
   }catch(error){status.textContent=error.message}
 }
-async function fetchLivePrices(){
-  const status=document.getElementById('livePriceStatus');
-  const keyInput=document.getElementById('coinGeckoApiKey'),apiKey=keyInput?.value.trim()||'';
-  const holdings=dashboardHoldings().filter(item=>Math.abs(item.qty)>1e-10);
-  if(!holdings.length){status.textContent='No estimated holdings to price.';if(keyInput)keyInput.value='';return}
-  const quote=priceQuote(db.settings.currency);
-  if(!quote){status.textContent=`CoinGecko does not support ${db.settings.currency} as a quote currency.`;if(keyInput)keyInput.value='';return}
-  const failures=[],assets=[];
-  for(const item of holdings){
-    try{coinGeckoIdFor(item.asset);assets.push(item.asset)}
-    catch(error){failures.push(`${item.asset}: ${error.message}`)}
-  }
-  let updated=0;
-  try{
-    if(assets.length){
-      const data=await coinGeckoCurrentPrices(assets,quote,apiKey),asOf=new Date().toISOString();
-      db.marketPrices=db.marketPrices||{};
-      for(const asset of assets){
-        const id=coinGeckoIdFor(asset),record=data[id],price=Number(record?.[quote]);
-        if(!Number.isFinite(price)||price<=0){failures.push(`${asset}: CoinGecko returned no ${quote.toUpperCase()} price`);continue}
-        db.marketPrices[asset]={coinId:id,price,currency:db.settings.currency,asOf,lastUpdatedAt:record.last_updated_at?new Date(record.last_updated_at*1000).toISOString():asOf};
-        updated++;
-      }
-      if(updated)save();
-    }
-    const failedText=failures.length?` Unmatched or failed: ${failures.slice(0,4).join('; ')}${failures.length>4?`; and ${failures.length-4} more`:''}.`:'';
-    const message=`Updated ${updated} CoinGecko live price${updated===1?'':'s'} in ${db.settings.currency}.${failedText}`;
-    render();document.getElementById('livePriceStatus').textContent=message;
-  }catch(error){status.textContent=error.message}
-  finally{if(keyInput)keyInput.value=''}
+function priceFailureText(failures){
+  return failures.length?` Could not price ${failures.slice(0,4).join('; ')}${failures.length>4?`; and ${failures.length-4} more`:''}.`:'';
 }
-async function fetchMissingPrices(){
-  const status=document.getElementById('priceStatus');
-  const keyInput=document.getElementById('coinGeckoApiKey'),apiKey=keyInput?.value.trim()||'';
-  const quote=priceQuote(db.settings.currency);
-  if(!quote){
-    status.textContent=`CoinGecko does not support ${db.settings.currency} quotes. Choose USD, PKR, EUR, GBP, CAD or AUD in Settings.`;
-    if(keyInput)keyInput.value='';
-    return;
-  }
-  const missing=db.transactions.filter(t=>!(Number(t.price)>0));
-  if(!missing.length){status.textContent='No transactions with missing prices.';if(keyInput)keyInput.value='';return}
+async function priceMissingTransactions(transactions,onProgress=()=>{}){
+  const missing=transactions.filter(tx=>!(Number(tx.price)>0));
   const groups=new Map();
   for(const tx of missing){
-    const key=`${tx.asset.toUpperCase()}|${tx.date}`;
-    if(!groups.has(key))groups.set(key,{asset:tx.asset,date:tx.date});
+    const asset=String(tx.asset||'').trim().toUpperCase();
+    if(!groups.has(asset))groups.set(asset,new Set());
+    groups.get(asset).add(tx.date);
   }
   const prices=new Map(),failures=[];
   let completed=0;
-  for(const [key,group] of groups){
-    status.textContent=`Fetching historical prices ${completed+1}/${groups.size}…`;
-    try{prices.set(key,await coinGeckoDailyPrice(group.asset,group.date,quote,apiKey))}
-    catch(e){failures.push(`${group.asset} (${group.date}): ${e.message}`)}
+  for(const [asset,dateSet] of groups){
+    const dates=[...dateSet];
+    onProgress(`Fetching Binance daily prices ${completed+1}/${groups.size} (${asset})...`);
+    try{
+      const result=await binanceHistoricalPrices(asset,dates,db.settings.currency);
+      for(const date of dates){
+        const record=result.get(date);
+        if(record)prices.set(`${asset}|${date}`,record);
+        else failures.push(`${asset} (${date}): no Binance daily candle for that date`);
+      }
+    }catch(error){
+      for(const date of dates)failures.push(`${asset} (${date}): ${error.message}`);
+    }
     completed++;
-    if(completed<groups.size)await new Promise(resolve=>setTimeout(resolve,1200));
+    if(completed<groups.size)await new Promise(resolve=>setTimeout(resolve,100));
   }
   let updated=0;const newlyPriced=[];
   for(const tx of missing){
-    const key=`${tx.asset.toUpperCase()}|${tx.date}`;
-    if(prices.has(key)){
-      tx.price=prices.get(key);
-      tx.priceSource=`CoinGecko historical snapshot (${quote.toUpperCase()}, 00:00 UTC)`;
+    const record=prices.get(`${String(tx.asset||'').trim().toUpperCase()}|${tx.date}`);
+    if(record){
+      tx.price=record.price;
+      tx.priceSource=`Binance historical daily close (${record.symbol}, UTC)`;
       tx.priceCurrency=db.settings.currency;
       newlyPriced.push(tx);
       updated++;
@@ -776,17 +942,58 @@ async function fetchMissingPrices(){
   }
   postPendingTransactions(newlyPriced);
   if(updated)save();
-  const failedText=failures.length?` Could not price ${failures.slice(0,4).join('; ')}${failures.length>4?`; and ${failures.length-4} more`:''}.`:'';
-  const message=`Priced ${updated} transaction${updated===1?'':'s'} in ${db.settings.currency}.${failedText}`;
+  return{attempted:missing.length,updated,failures};
+}
+function autoPriceMessage(result){
+  if(!result.attempted)return'No new transactions needed a Binance price.';
+  return`Binance auto-pricing: ${result.updated} of ${result.attempted} transaction${result.attempted===1?'':'s'} priced in ${db.settings.currency}.${priceFailureText(result.failures)}`;
+}
+async function updateImportedPrices(transactions,statusId,completionMessage){
+  const result=await priceMissingTransactions(transactions,message=>{
+    const status=document.getElementById(statusId);
+    if(status)status.textContent=`${completionMessage} ${message}`;
+  });
+  render();
+  const status=document.getElementById(statusId);
+  if(status)status.textContent=`${completionMessage} ${autoPriceMessage(result)}`;
+}
+async function fetchLivePrices(){
+  const status=document.getElementById('livePriceStatus');
+  const holdings=dashboardHoldings().filter(item=>Math.abs(item.qty)>1e-10);
+  if(!holdings.length){status.textContent='No estimated holdings to price.';return}
+  const quote=priceQuote(db.settings.currency);
+  if(!quote){status.textContent=`Binance does not support ${db.settings.currency} as a quote currency.`;return}
+  const failures=[];let updated=0;
+  db.marketPrices=db.marketPrices||{};
+  for(let i=0;i<holdings.length;i++){
+    const item=holdings[i];
+    status.textContent=`Fetching Binance live prices ${i+1}/${holdings.length} (${item.asset})...`;
+    try{
+      const record=await binanceCurrentPrice(item.asset,db.settings.currency);
+      db.marketPrices[item.asset]={source:'Binance',symbol:record.symbol,price:record.price,currency:db.settings.currency,lastUpdatedAt:new Date().toISOString()};
+      updated++;
+    }catch(error){failures.push(`${item.asset}: ${error.message}`)}
+    if(i+1<holdings.length)await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  if(updated)save();
+  const message=`Updated ${updated} Binance live price${updated===1?'':'s'} in ${db.settings.currency}.${priceFailureText(failures)}`;
+  render();
+  document.getElementById('livePriceStatus').textContent=message;
+}
+async function fetchMissingPrices(){
+  const result=await priceMissingTransactions(db.transactions,message=>{
+    const status=document.getElementById('priceStatus');
+    if(status)status.textContent=message;
+  });
+  const message=result.attempted?`Priced ${result.updated} transaction${result.updated===1?'':'s'} in ${db.settings.currency}.${priceFailureText(result.failures)}`:'No transactions with missing prices.';
   render();
   document.getElementById('priceStatus').textContent=message;
-  if(keyInput)keyInput.value='';
 }
 async function importEtherscanCSV(){
   const file=document.getElementById('etherscanCsv')?.files?.[0];if(!file){alert('Choose an Etherscan CSV file first.');return}
   try{
     const records=parseCSV(await file.text());let added=0,skipped=0;const start=db.transactions.length;
-    const network=evmNetworks.find(item=>String(item.chainId)===document.getElementById('evmNetwork').value)||evmNetworks[0];
+    const network=evmNetworks.find(item=>String(item.chainId)===document.getElementById('etherscanCsvNetwork').value)||evmNetworks[0];
     for(const r of records){
       const hash=pick(r,['txnhash','transactionhash','hash','txhash']);
       const symbol=pick(r,['tokensymbol','tokenname','asset','symbol'])||'ETH';
@@ -806,7 +1013,9 @@ async function importEtherscanCSV(){
       const ok=addImported({date:dateFromAny(dt),asset:symbol.toUpperCase(),type,qty:Math.abs(qty),price:0,fee,feeAsset:fee>0?network.nativeAsset:undefined,notes:`Imported from Etherscan CSV (${network.name})`,txHash:hash,source,logIndex,from,to,wallet:wallet||undefined,network:network.name,chainId:network.chainId,accountId:wallet?`${network.id}:${wallet}`:undefined,sourceKey:hash?`${source}:${hash.toLowerCase()}:${logIndex||'row'}:${symbol.toUpperCase()}`:undefined});
       if(ok)added++;else skipped++;
     }
-    postPendingTransactions(db.transactions.slice(start));save();render();alert(`CSV import complete. Added ${added}; skipped duplicates ${skipped}. Imported values need review.`);
+    const imported=db.transactions.slice(start);
+    postPendingTransactions(imported);save();render();
+    await updateImportedPrices(imported,'etherscanCsvStatus',`CSV import complete. Added ${added}; skipped duplicates ${skipped}.`);
   }catch(e){alert('CSV import failed: '+e.message)}
 }
 function csvNumber(value){
@@ -906,9 +1115,12 @@ async function importExchangeCSV(){
     if(!transactions.length)throw Error('No supported transaction rows were found. Check the selected exchange and CSV headers.');
     const start=db.transactions.length;let added=0,duplicates=0;
     for(const tx of transactions){if(addImported(tx))added++;else duplicates++}
-    postPendingTransactions(db.transactions.slice(start));save();render();
+    const imported=db.transactions.slice(start);
+    postPendingTransactions(imported);save();render();
     const nextStatus=document.getElementById('exchangeImportStatus');
-    if(nextStatus)nextStatus.textContent=`${provider} import complete: ${added} added, ${duplicates} duplicates skipped${invalid?`, ${invalid} unsupported rows ignored`:''}. Review trade conversions and missing prices.`;
+    const message=`${provider} import complete: ${added} added, ${duplicates} duplicates skipped${invalid?`, ${invalid} unsupported rows ignored`:''}.`;
+    if(nextStatus)nextStatus.textContent=message;
+    await updateImportedPrices(imported,'exchangeImportStatus',message);
   }catch(error){status.textContent=`Exchange CSV import failed: ${error.message}`}
 }
 const evmNetworks=[
@@ -933,17 +1145,19 @@ async function etherscanCall(action,address,key,chainId,pageNo=1,offset=1000){
   return [];
 }
 async function etherscanAllPages(action,address,key,status,chainId){
-  const pageSize=1000,maxPages=100;
+  const pageSize=1000;
   const collected=[];
-  for(let pageNo=1;pageNo<=maxPages;pageNo++){
+  const pageFingerprints=new Set();
+  for(let pageNo=1;;pageNo++){
     status.textContent=`Fetching ${action}: page ${pageNo}…`;
     const batch=await etherscanCall(action,address,key,chainId,pageNo,pageSize);
+    const fingerprint=batch.map(row=>`${row.hash||''}:${row.logIndex??row.traceId??row.transactionIndex??''}`).join('|');
+    if(batch.length===pageSize&&pageFingerprints.has(fingerprint))throw Error(`${action} pagination did not advance; no further history was imported.`);
+    pageFingerprints.add(fingerprint);
     collected.push(...batch);
     if(batch.length<pageSize)return collected;
-    // Stay below common free-tier request limits.
     await new Promise(resolve=>setTimeout(resolve,250));
   }
-  throw Error(`${action} exceeded the safety limit of ${maxPages} pages. Narrow the import by date or use an Etherscan CSV export.`);
 }
 function ethNumber(wei){return Number(wei)/1e18}
 async function syncEtherscan(){
@@ -1007,15 +1221,18 @@ async function syncEtherscan(){
         txHash,source,sourceKey,logIndex:x.logIndex,traceId:x.traceId,
         blockNumber:x.blockNumber,from,to,rawValue,tokenDecimals:decimals,
         chainId:network.chainId,network:network.name,wallet:address,accountId:`${network.id}:${address.toLowerCase()}`,
+        tokenContract:isToken?String(x.contractAddress||''):undefined,
         confirmations:Number(x.confirmations||0)
       });
       if(ok)added++;else skipped++;
     }
-    postPendingTransactions(db.transactions.slice(start));save();
+    const imported=db.transactions.slice(start);
+    postPendingTransactions(imported);save();
     const message=`${network.name} sync complete: ${added} added, ${skipped} duplicates skipped${invalid?`, ${invalid} invalid rows ignored`:''}.`;
     render();
     const nextStatus=document.getElementById('syncStatus');
     if(nextStatus)nextStatus.textContent=message;
+    await updateImportedPrices(imported,'syncStatus',message);
   }catch(e){
     status.textContent='Sync failed — no new rows were saved.';
     alert('Etherscan sync failed: '+e.message+'\\n\\nThe importer fetched all pages before saving, so a failed request did not write a partial batch. Existing transactions were not deleted.');
@@ -1056,11 +1273,13 @@ async function syncBitcoinAddress(){
     }
     const start=db.transactions.length;let added=0,duplicates=0;
     for(const tx of mapped){if(addImported(tx))added++;else duplicates++}
-    postPendingTransactions(db.transactions.slice(start));save();
+    const imported=db.transactions.slice(start);
+    postPendingTransactions(imported);save();
     const message=`Bitcoin sync complete: ${added} added, ${duplicates} duplicates skipped. Review movements and fee allocation.`;
     render();
     const nextStatus=document.getElementById('bitcoinSyncStatus');
     if(nextStatus)nextStatus.textContent=message;
+    await updateImportedPrices(imported,'bitcoinSyncStatus',message);
   }catch(error){status.textContent=`Bitcoin sync failed: ${error.message}`}
 }
 async function solanaRpc(method,params){
@@ -1070,13 +1289,29 @@ async function solanaRpc(method,params){
   if(data.error)throw Error(data.error.message||`Solana RPC ${method} failed`);
   return data.result;
 }
+async function solanaAllSignatures(address,status){
+  const pageSize=1000,signatures=[];
+  let before='';
+  while(true){
+    status.textContent=`Fetching Solana signatures (${signatures.length} found)…`;
+    const options={limit:pageSize,commitment:'confirmed'};
+    if(before)options.before=before;
+    const batch=await solanaRpc('getSignaturesForAddress',[address,options]);
+    if(!Array.isArray(batch))throw Error('Solana RPC returned an invalid signature list.');
+    if(!batch.length)return signatures;
+    const cursor=String(batch[batch.length-1]?.signature||'');
+    if(!cursor||cursor===before)throw Error('Solana RPC did not return a valid pagination cursor.');
+    signatures.push(...batch);
+    if(batch.length<pageSize)return signatures;
+    before=cursor;
+    await new Promise(resolve=>setTimeout(resolve,150));
+  }
+}
 async function syncSolanaAddress(){
   const address=document.getElementById('solanaAddress').value.trim(),status=document.getElementById('solanaSyncStatus');
   if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)){status.textContent='Enter a valid Solana public address.';return}
   try{
-    status.textContent='Fetching up to 100 recent Solana signatures…';
-    const signatures=await solanaRpc('getSignaturesForAddress',[address,{limit:100,commitment:'confirmed'}]);
-    if(!Array.isArray(signatures))throw Error('Solana RPC returned an invalid signature list.');
+    const signatures=await solanaAllSignatures(address,status);
     const records=[];
     for(let i=0;i<signatures.length;i+=4){
       status.textContent=`Fetching Solana transactions ${Math.min(i+4,signatures.length)}/${signatures.length}…`;
@@ -1085,7 +1320,9 @@ async function syncSolanaAddress(){
         transaction:await solanaRpc('getTransaction',[signature.signature,{encoding:'jsonParsed',commitment:'confirmed',maxSupportedTransactionVersion:0}])
       })));
       records.push(...batch);
+      if(i+4<signatures.length)await new Promise(resolve=>setTimeout(resolve,150));
     }
+    const unavailable=records.filter(record=>!record.transaction?.meta).length;
     const mapped=[];
     for(const {signature,transaction} of records){
       if(signature.err||!transaction?.meta)continue;
@@ -1121,11 +1358,13 @@ async function syncSolanaAddress(){
     }
     const start=db.transactions.length;let added=0,duplicates=0;
     for(const tx of mapped){if(addImported(tx))added++;else duplicates++}
-    postPendingTransactions(db.transactions.slice(start));save();
-    const message=`Solana sync complete: ${added} added, ${duplicates} duplicates skipped. Up to 100 recent confirmed transactions checked; token mint IDs need review.`;
+    const imported=db.transactions.slice(start);
+    postPendingTransactions(imported);save();
+    const message=`Solana sync complete: ${added} added, ${duplicates} duplicates skipped from ${signatures.length} confirmed signatures${unavailable?`; ${unavailable} transaction details unavailable from the RPC`:''}. Token mint IDs need review; older history may be unavailable from the provider.`;
     render();
     const nextStatus=document.getElementById('solanaSyncStatus');
     if(nextStatus)nextStatus.textContent=message;
+    await updateImportedPrices(imported,'solanaSyncStatus',message);
   }catch(error){status.textContent=`Solana sync failed: ${error.message}`}
 }
 
@@ -1373,7 +1612,7 @@ function reports(){
       <div class="tablewrap"><table><thead><tr><th>CODE</th><th>ACCOUNT</th><th>TYPE</th><th>DEBIT BALANCE</th><th>CREDIT BALANCE</th></tr></thead><tbody>${trialRows}</tbody><tfoot><tr><th colspan="3">Totals</th><th>${money(trial.debit)}</th><th>${money(trial.credit)}</th></tr></tfoot></table></div>
       <p><a class="btn alt" href="journal.html">Open General Ledger</a> <a class="btn alt" href="tax.html">Open Crypto Tax</a></p>
     </section>
-    <div class="notice">Balance and inventory quantities are estimates from recorded activity. Recorded prices and CoinGecko quotes may be incomplete. Trial balance and tax summaries remain subject to accounting and tax professional review.</div>
+    <div class="notice">Balance and inventory quantities are estimates from recorded activity. Recorded prices and Binance quotes may be incomplete. Trial balance and tax summaries remain subject to accounting and tax professional review.</div>
   `);
 }
 function tax(){
@@ -1479,20 +1718,275 @@ function tax(){
 }
 function settings(){const unsupportedMethod=!costBasisMethods.includes(db.settings.method)?`<option selected disabled>${esc(db.settings.method)} (not supported by calculator)</option>`:'';shell('Settings',`<section class="card"><h2>Workspace configuration</h2><form id="prefs"><div class="field"><label>Organization</label><input name="org" value="${esc(db.settings.org)}" required></div><div class="formgrid"><div class="field"><label>Currency</label><select name="currency">${['USD','PKR','EUR','GBP','CAD','AUD'].map(c=>`<option ${c===db.settings.currency?'selected':''}>${c}</option>`)}</select></div><div class="field"><label>Cost-basis method</label><select name="method">${unsupportedMethod}${costBasisMethods.map(c=>`<option ${c===db.settings.method?'selected':''}>${c}</option>`).join('')}</select><span class="small">Available methods are FIFO, LIFO and Average Cost. Jurisdiction rules may restrict your choice.</span></div></div><div class="field"><label>Tax jurisdiction</label><input name="country" value="${esc(db.settings.country)}"></div><button class="btn">Save settings</button></form></section><section class="card section"><h2>Data controls</h2><p class="muted">To back up, restore, or transfer data, use Import / Export. Resetting transactions cannot be undone.</p><button class="btn warn" onclick="resetData()">Reset transactions</button></section>`);prefs.onsubmit=e=>{e.preventDefault();let f=new FormData(prefs);const method=f.get('method')||db.settings.method,methodChanged=method!==db.settings.method,taxYear=db.settings.taxYear;db.settings={org:f.get('org'),currency:f.get('currency'),method,country:f.get('country')};if(taxYear)db.settings.taxYear=taxYear;if(methodChanged)rebuildPostedSales();save();render()}}
 function backup(){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(db,null,2)],{type:'application/json'}));a.download='apna-subledger-backup.json';a.click()}
-function restoreBackup(e){let r=new FileReader();r.onload=()=>{try{let x=JSON.parse(r.result);if(!x.transactions||!x.accounts||!x.settings)throw 0;db=x;if(!Array.isArray(db.journalEntries))db.journalEntries=[];ensureAccountingSchema();save();render()}catch{alert('Invalid backup file')}};r.readAsText(e.target.files[0])}
+function restoreBackup(e){
+  const input=e.currentTarget;
+  const file=input.files?.[0];
+  if(!file)return;
+  const reader=new FileReader();
+  reader.onload=()=>{
+    let validation;
+    try{validation=SubledgerIntegrity.validateBackup(JSON.parse(reader.result))}
+    catch(error){validation={valid:false,errors:[`Could not read backup JSON: ${error.message}`],findings:[],legacy:false,candidate:null}}
+    showBackupValidation(validation);
+    input.value='';
+  };
+  reader.onerror=()=>showBackupValidation({valid:false,errors:['The selected backup file could not be read.'],findings:[],legacy:false,candidate:null});
+  reader.readAsText(file);
+}
+function showBackupValidation(validation){
+  document.getElementById('backupValidationDialog')?.remove();
+  const errors=validation.errors.map(message=>`<li class="integrity-error">${esc(message)}</li>`).join('');
+  const findings=validation.findings.map(item=>`<li class="integrity-${esc(item.severity)}"><b>${esc(item.code)}</b> — ${esc(item.message)}</li>`).join('');
+  const summary=validation.valid
+    ?`<p class="backup-validation-summary"><b>Backup structure is valid.</b> ${validation.legacy?'Legacy format detected; missing wallets/journal arrays will default to empty in the restore candidate.':'Current workspace arrays are present.'} Candidate contains ${validation.candidate.transactions.length} transaction rows, ${validation.candidate.accounts.length} accounts, ${validation.candidate.wallets.length} wallets, and ${validation.candidate.journalEntries.length} journal entries. ${validation.findings.length?`${validation.findings.length} integrity finding(s) need review.`:'No integrity findings.'}</p>`
+    :'<p class="backup-validation-summary integrity-error"><b>Backup cannot be restored.</b> Resolve the structural validation errors and choose the file again.</p>';
+  document.body.insertAdjacentHTML('beforeend',`<dialog id="backupValidationDialog" class="backup-validation-dialog" aria-labelledby="backupValidationTitle"><h2 id="backupValidationTitle">Backup validation preview</h2>${summary}${errors?`<h3>Validation errors</h3><ul class="integrity-findings">${errors}</ul>`:''}${findings?`<h3>Integrity findings</h3><ul class="integrity-findings">${findings}</ul>`:'<p class="small">No integrity findings were reported.</p>'}<p class="small">The current workspace remains unchanged until you choose Restore backup. Findings are not automatically repaired.</p><div class="actions"><button type="button" class="btn alt" onclick="document.getElementById('backupValidationDialog').close()">Cancel</button>${validation.valid?'<button type="button" class="btn warn" id="confirmBackupRestore">Restore backup</button>':''}</div></dialog>`);
+  const dialog=document.getElementById('backupValidationDialog');
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.showModal();
+  if(validation.valid)document.getElementById('confirmBackupRestore').onclick=()=>{
+    const previous=db;
+    try{
+      db=validation.candidate;
+      save();
+      dialog.close();dialog.remove();render();
+    }catch(error){
+      db=previous;
+      const message=document.createElement('p');message.className='integrity-error';message.textContent=`Restore was not saved: ${error.message}. The current workspace is still active.`;
+      dialog.querySelector('.actions').before(message);
+    }
+  };
+}
+function checkWorkspaceIntegrity(){
+  const findings=SubledgerIntegrity.inspectWorkspace(db);
+  document.getElementById('workspaceIntegrityDialog')?.remove();
+  const list=findings.map(item=>`<li class="integrity-${esc(item.severity)}"><b>${esc(item.code)}</b> — ${esc(item.message)}</li>`).join('');
+  document.body.insertAdjacentHTML('beforeend',`<dialog id="workspaceIntegrityDialog" class="backup-validation-dialog" aria-labelledby="workspaceIntegrityTitle"><h2 id="workspaceIntegrityTitle">Workspace integrity check</h2><p class="backup-validation-summary">${findings.length?`${findings.length} finding(s) reported. This check is read-only; no records were changed.`:'No integrity findings. This check is read-only; no records were changed.'}</p>${list?`<ul class="integrity-findings">${list}</ul>`:'<p class="small">No duplicate IDs or source keys, missing journal references, or unbalanced journal entries were found.</p>'}<div class="actions"><button type="button" class="btn alt" onclick="document.getElementById('workspaceIntegrityDialog').close()">Close</button></div></dialog>`);
+  const dialog=document.getElementById('workspaceIntegrityDialog');
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.showModal();
+}
 function resetData(){if(confirm('Clear all transactions and journal entries?')){db.transactions=[];db.journalEntries=[];save();render()}}
+function walletProfileNetwork(wallet){
+  return evmNetworks.find(item=>item.id===wallet.network)||({bitcoin:{name:'Bitcoin',nativeAsset:'BTC'},solana:{name:'Solana',nativeAsset:'SOL'}}[wallet.network]||null);
+}
+function walletProfileTransactions(wallet){
+  const network=walletProfileNetwork(wallet);
+  return db.transactions.filter(tx=>{
+    const sameAddress=wallet.network==='solana'?String(tx.wallet||'')===String(wallet.address||''):String(tx.wallet||'').toLowerCase()===String(wallet.address||'').toLowerCase();
+    if(!sameAddress)return false;
+    if(network?.chainId&&tx.chainId&&Number(tx.chainId)!==Number(network.chainId))return false;
+    if(network?.name&&tx.network&&tx.network!==network.name)return false;
+    return true;
+  });
+}
+function walletSoftwareBalance(wallet){
+  const token=String(wallet.token||'').trim().toUpperCase();
+  const mint=String(wallet.tokenAddress||'').trim();
+  const matching=walletProfileTransactions(wallet).filter(tx=>{
+    const rawAsset=String(tx.asset||'').trim(),asset=rawAsset.toUpperCase();
+    if(wallet.network==='solana'&&mint)return rawAsset===`SPL:${mint}`||String(tx.tokenMint||'')===mint;
+    if(asset!==token)return false;
+    if(mint&&evmNetworks.some(item=>item.id===wallet.network)&&tx.tokenContract&&String(tx.tokenContract).toLowerCase()!==mint.toLowerCase())return false;
+    return true;
+  });
+  let qty=0;
+  for(const tx of matching){
+    const direction=flowDirection(tx);
+    if(direction==='in')qty+=numeric(tx.qty);
+    if(direction==='out')qty-=numeric(tx.qty);
+    if(Number(tx.fee)>0&&String(tx.feeAsset||'').toUpperCase()===token&&tx.type!=='Fee'&&String(tx.source||'').startsWith('etherscan-'))qty-=numeric(tx.fee);
+  }
+  return{qty,count:matching.length};
+}
+function walletApiBalanceSnapshot(wallet){
+  const balance=Number(wallet.apiBalance),checkedAt=String(wallet.apiBalanceCheckedAt||'');
+  if(!Number.isFinite(balance)||!Number.isFinite(Date.parse(checkedAt)))return null;
+  return{balance,checkedAt};
+}
+async function fetchWalletApiBalance(wallet,key=''){
+  const network=walletProfileNetwork(wallet);
+  if(!network)throw Error('Unsupported wallet network.');
+  const address=String(wallet.address||'').trim();
+  const token=String(wallet.token||'').trim().toUpperCase();
+  const tokenAddress=String(wallet.tokenAddress||'').trim();
+  if(wallet.network==='bitcoin'){
+    if(!/^(bc1[ac-hj-np-z02-9]{11,71}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/i.test(address))throw Error('Enter a valid public Bitcoin mainnet address.');
+    if(token!=='BTC'||tokenAddress)throw Error('Bitcoin API balance supports BTC only.');
+    const response=await fetch(`https://mempool.space/api/address/${encodeURIComponent(address)}`);
+    if(!response.ok)throw Error(`mempool.space HTTP ${response.status}`);
+    const data=await response.json();
+    const stats=[data.chain_stats,data.mempool_stats].filter(Boolean);
+    const sats=stats.reduce((sum,item)=>sum+numeric(item.funded_txo_sum)-numeric(item.spent_txo_sum),0);
+    return sats/1e8;
+  }
+  if(wallet.network==='solana'){
+    if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address))throw Error('Enter a valid public Solana address.');
+    if(tokenAddress){
+      const result=await solanaRpc('getTokenAccountsByOwner',[address,{mint:tokenAddress},{encoding:'jsonParsed',commitment:'confirmed'}]);
+      if(!Array.isArray(result?.value))throw Error('Solana RPC returned an invalid token balance.');
+      return result.value.reduce((sum,account)=>{
+        const amount=account.account?.data?.parsed?.info?.tokenAmount;
+        const value=Number(amount?.uiAmountString);
+        return sum+(Number.isFinite(value)?value:0);
+      },0);
+    }
+    if(token!=='SOL')throw Error('For a non-SOL token, enter its mint address.');
+    const result=await solanaRpc('getBalance',[address,{commitment:'confirmed'}]);
+    if(!Number.isFinite(Number(result?.value)))throw Error('Solana RPC returned an invalid native balance.');
+    return Number(result.value)/1e9;
+  }
+  if(!/^0x[a-fA-F0-9]{40}$/.test(address))throw Error('Enter a valid public EVM address.');
+  if(!key)throw Error('Enter an Etherscan API key to check this EVM balance.');
+  if(tokenAddress&&!/^0x[a-fA-F0-9]{40}$/.test(tokenAddress))throw Error('Enter a valid ERC-20 token contract address.');
+  if(!tokenAddress&&token!==network.nativeAsset)throw Error(`No token contract entered. For this network's native balance, use ${network.nativeAsset} or enter an ERC-20 contract address.`);
+  const url=new URL('https://api.etherscan.io/v2/api');
+  const params={chainid:String(network.chainId),module:'account',action:tokenAddress?'tokenbalance':'balance',address,tag:'latest',apikey:key};
+  if(tokenAddress)params.contractaddress=tokenAddress;
+  Object.entries(params).forEach(([name,value])=>url.searchParams.set(name,value));
+  const response=await fetch(url.toString());
+  if(!response.ok)throw Error(`Etherscan HTTP ${response.status}`);
+  const data=await response.json();
+  if(data.status!=='1'||!/^\d+$/.test(String(data.result)))throw Error(data.result||data.message||'Etherscan returned an invalid balance.');
+  const decimals=tokenAddress?Number(wallet.decimals):18;
+  if(!Number.isInteger(decimals)||decimals<0||decimals>255)throw Error('Token decimals must be between 0 and 255.');
+  return Number(data.result)/Math.pow(10,decimals);
+}
+async function checkWalletApiBalance(id,keyOverride){
+  const wallet=db.wallets.find(item=>Number(item.id)===Number(id));
+  if(!wallet)return false;
+  let key=String(keyOverride||'');
+  if(wallet.network!=='bitcoin'&&wallet.network!=='solana'){
+    if(typeof keyOverride==='undefined'){
+      key=prompt('Enter a newly rotated Etherscan API key for this request only. The previously shared key should be revoked; this key is not saved:')||'';
+      if(!key)return false;
+    }else if(!key)return false;
+  }
+  const resultElement=document.getElementById(`wallet-api-${Number(id)}`)||document.getElementById(`overview-wallet-api-${Number(id)}`);
+  const checkedAtElement=document.getElementById(`wallet-api-checked-${Number(id)}`)||document.getElementById(`overview-wallet-checked-${Number(id)}`);
+  const statusElement=document.getElementById(`wallet-api-status-${Number(id)}`)||document.getElementById(`overview-wallet-status-${Number(id)}`);
+  if(!resultElement)return false;
+  if(statusElement)statusElement.textContent='Checking…';
+  try{
+    const balance=await fetchWalletApiBalance(wallet,key);
+    wallet.apiBalance=balance;
+    wallet.apiBalanceCheckedAt=new Date().toISOString();
+    save();
+    resultElement.textContent=`${quantity(balance)} ${wallet.token}`;
+    if(checkedAtElement)checkedAtElement.textContent=`Checked ${new Date(wallet.apiBalanceCheckedAt).toLocaleString()}`;
+    if(statusElement)statusElement.textContent='';
+    return true;
+  }catch(error){
+    if(statusElement)statusElement.textContent=`Unavailable: ${error.message}`;
+    else resultElement.textContent=`Unavailable: ${error.message}`;
+    return false;
+  }
+}
+async function checkAllWalletApiBalances(){
+  const wallets=[...db.wallets],button=document.getElementById('refreshAllWalletBalances'),status=document.getElementById('overview-wallet-bulk-status');
+  if(!wallets.length)return;
+  const requiresKey=wallets.some(wallet=>wallet.network!=='bitcoin'&&wallet.network!=='solana');
+  let key='';
+  if(requiresKey)key=prompt('Enter a newly rotated Etherscan API key to check all EVM wallets. The previously shared key should be revoked; this key is used for this batch only and is not saved:')||'';
+  if(button)button.disabled=true;
+  if(status)status.textContent=`Checking ${wallets.length} wallet profile${wallets.length===1?'':'s'}…`;
+  let updated=0,failed=0,skipped=0;
+  try{
+    for(const wallet of wallets){
+      const needsKey=wallet.network!=='bitcoin'&&wallet.network!=='solana';
+      if(needsKey&&!key){
+        const statusElement=document.getElementById(`overview-wallet-status-${Number(wallet.id)}`);
+        if(statusElement)statusElement.textContent='Skipped: no Etherscan key entered.';
+        skipped++;
+      }else if(await checkWalletApiBalance(wallet.id,key))updated++;
+      else failed++;
+    }
+  }finally{
+    if(button)button.disabled=false;
+    if(status)status.textContent=`Updated ${updated} of ${wallets.length} wallet balances.${failed?` ${failed} check${failed===1?'':'s'} failed.`:''}${skipped?` ${skipped} EVM check${skipped===1?'':'s'} skipped because no key was entered.`:''}`;
+  }
+}
+function refreshWalletSoftwareBalance(id){
+  const wallet=db.wallets.find(item=>Number(item.id)===Number(id));
+  if(!wallet)return;
+  const result=walletSoftwareBalance(wallet),element=document.getElementById(`wallet-software-${Number(id)}`);
+  if(element)element.textContent=`${quantity(result.qty)} ${wallet.token}${result.count?'': ' · no matching activity'}`;
+}
+function deleteWalletProfileData(id,deleteTransactions){
+  const wallet=db.wallets.find(item=>Number(item.id)===Number(id));
+  if(!wallet)return;
+  if(deleteTransactions){
+    const transactions=walletProfileTransactions(wallet);
+    const transactionIds=new Set(transactions.map(tx=>Number(tx.id)));
+    for(const tx of transactions)reverseJournalEntries(tx,'Wallet and its transactions deleted');
+    db.transactions=db.transactions.filter(tx=>!transactionIds.has(Number(tx.id)));
+  }
+  db.wallets=db.wallets.filter(item=>Number(item.id)!==Number(id));
+  save();render();
+}
+function removeWalletProfile(id){
+  const wallet=db.wallets.find(item=>Number(item.id)===Number(id));
+  if(!wallet)return;
+  const transactionCount=walletProfileTransactions(wallet).length;
+  document.querySelector('#walletDeleteDialog')?.remove();
+  document.body.insertAdjacentHTML('beforeend',`<dialog id="walletDeleteDialog" aria-labelledby="walletDeleteTitle"><h2 id="walletDeleteTitle">Delete wallet?</h2><p>Choose whether to keep or delete the ${transactionCount} transaction${transactionCount===1?'':'s'} associated with <b>${esc(wallet.name)}</b>.</p><p class="small">Posted ledger entries for deleted transactions will be reversed for audit.</p><div class="actions wallet-delete-actions"><button type="button" class="btn alt" id="cancelWalletDelete">Cancel</button><button type="button" class="btn alt" id="deleteWalletOnly">Delete wallet only</button><button type="button" class="btn warn" id="deleteWalletAndTransactions">Delete wallet and transactions</button></div></dialog>`);
+  const dialog=document.getElementById('walletDeleteDialog');
+  dialog.addEventListener('close',()=>dialog.remove());
+  document.getElementById('cancelWalletDelete').onclick=()=>dialog.close();
+  document.getElementById('deleteWalletOnly').onclick=()=>{dialog.close();deleteWalletProfileData(id,false)};
+  document.getElementById('deleteWalletAndTransactions').onclick=()=>{dialog.close();deleteWalletProfileData(id,true)};
+  dialog.showModal();
+}
 function wallets(){
   const walletTransactions=db.transactions.filter(isWalletActivity),walletGroups=walletSourceGroups(walletTransactions);
   const assets=[...new Set(walletTransactions.map(tx=>String(tx.asset||'').trim().toUpperCase()).filter(Boolean))].sort();
   const types=[...new Set(walletTransactions.map(tx=>String(tx.type||'').trim()).filter(Boolean))].sort();
   const categories=[...new Set(walletTransactions.map(transactionCategory))].sort();
   const sources=[...new Set(walletTransactions.map(tx=>String(tx.source||'')).filter(Boolean))].sort();
-  const walletRows=walletGroups.length?walletGroups.map(group=>`<tr><td>${esc(group.label)}</td><td>${group.type}</td><td><span class="tag">Activity imported · ${group.count} records</span></td></tr>`).join(''):'<tr><td colspan="3" class="empty-state">No wallet or exchange activity has been imported yet.</td></tr>';
-  shell('Wallets',`<div class="grid stats"><section class="card"><span class="metric-label">Connected sources</span><strong class="metric">${walletGroups.length}</strong><span class="metric-note">Wallets and exchanges</span></section><section class="card"><span class="metric-label">Imported records</span><strong class="metric">${walletTransactions.length}</strong><span class="metric-note">Wallet and exchange activity</span></section></div>
+  const walletRows=walletGroups.length?walletGroups.map(group=>{
+    const hasEtherscanBreakdown=group.normalTxHashes.size+group.normalUnlinked+group.internalTransfers+group.erc20Events>0;
+    const breakdown=hasEtherscanBreakdown?`<span class="tag">${group.normalTxHashes.size} normal transactions${group.normalUnlinked?` + ${group.normalUnlinked} unlinked`:''}</span><small class="wallet-record-breakdown">${group.internalTransfers} internal transfers · ${group.erc20Events} ERC-20 events${group.otherEtherscanRecords?` · ${group.otherEtherscanRecords} other Etherscan records`:''} · ${group.count} total records</small>`:`<span class="tag">Activity imported · ${group.count} records</span>`;
+    return `<tr><td>${esc(group.label)}</td><td>${group.type}</td><td>${breakdown}</td></tr>`;
+  }).join(''):'<tr><td colspan="3" class="empty-state">No wallet or exchange activity has been imported yet.</td></tr>';
+  const walletProfileRows=db.wallets.length?db.wallets.map(wallet=>{
+    const id=Number(wallet.id),network=walletProfileNetwork(wallet),software=walletSoftwareBalance(wallet),snapshot=walletApiBalanceSnapshot(wallet);
+    const apiValue=snapshot?`${quantity(snapshot.balance)} ${wallet.token}`:'Not checked';
+    return `<tr><td><b>${esc(wallet.name)}</b><small class="wallet-profile-meta">${esc(wallet.token)} · ${esc(network?.name||wallet.network)}</small></td><td class="wallet-profile-address">${esc(wallet.address)}</td><td id="wallet-software-${id}">${quantity(software.qty)} ${esc(wallet.token)}${software.count?'':' · no matching activity'}</td><td><span id="wallet-api-${id}">${esc(apiValue)}</span><small class="wallet-balance-detail" id="wallet-api-checked-${id}">${snapshot?`Checked ${new Date(snapshot.checkedAt).toLocaleString()}`:'Not checked yet'}</small><small class="wallet-balance-detail" id="wallet-api-status-${id}" aria-live="polite"></small></td><td><div class="table-actions"><button class="btn alt" type="button" onclick="refreshWalletSoftwareBalance(${id})">Check software</button><button class="btn alt" type="button" onclick="checkWalletApiBalance(${id})">Check API</button><button class="btn warn" type="button" onclick="removeWalletProfile(${id})">Delete wallet</button></div></td></tr>`;
+  }).join(''):'<tr><td colspan="5" class="empty-state">No saved wallet profiles yet. Add one to compare recorded and live balances.</td></tr>';
+  const evmWalletOptions=evmNetworks.map(network=>`<option value="${esc(network.id)}">${esc(network.name)} (${esc(network.nativeAsset)})</option>`).join('');
+  shell('Wallets',`<div class="grid stats"><section class="card metric-card"><span class="metric-label">Connected sources</span><strong class="metric">${walletGroups.length}</strong><span class="metric-note">Wallets and exchanges</span></section><section class="card metric-card"><span class="metric-label">Imported activity records</span><strong class="metric">${walletTransactions.length}</strong><span class="metric-note">EVM records include internal and ERC-20 events</span></section></div>
+  <section class="card section"><div class="section-heading"><div><span class="section-eyebrow">WALLET BALANCE CHECK</span><h2>Wallet profiles</h2><p class="small">Compare the software balance from imported activity with a read-only live balance from the selected public network.</p></div></div>
+  <form id="walletProfileForm"><div class="formgrid"><div class="field"><label for="profileWalletName">Wallet name</label><input id="profileWalletName" name="name" required maxlength="80" placeholder="e.g. Treasury wallet"></div><div class="field"><label for="profileToken">Token name / ticker (optional)</label><input id="profileToken" name="token" maxlength="40" placeholder="Leave blank to use the network coin"></div><div class="field"><label for="profileNetwork">Network</label><select id="profileNetwork" name="network">${evmWalletOptions}<option value="bitcoin">Bitcoin (BTC)</option><option value="solana">Solana (SOL)</option></select></div><div class="field"><label for="profileAddress">Public wallet address</label><input id="profileAddress" name="address" required autocomplete="off" placeholder="Public address only"></div><div class="field"><label for="profileTokenAddress">Token contract / mint (optional)</label><input id="profileTokenAddress" name="tokenAddress" autocomplete="off" placeholder="Only needed to check a specific token balance"></div><div class="field"><label for="profileDecimals">Token decimals (EVM tokens)</label><input id="profileDecimals" name="decimals" type="number" min="0" max="255" step="1" value="18"></div></div><button class="btn" type="submit">Add wallet</button></form>
+  <div class="tablewrap section"><table><thead><tr><th>WALLET / TOKEN</th><th>PUBLIC ADDRESS</th><th>SOFTWARE BALANCE</th><th>API BALANCE</th><th>ACTIONS</th></tr></thead><tbody>${walletProfileRows}</tbody></table></div>
+  <div class="notice">Software balance reflects only matching transactions saved in this browser; it can be incomplete if history was not imported. EVM checks use Etherscan and ask for an API key each time; Bitcoin and Solana use public APIs. Keys are not saved. Use public addresses only—never enter a seed phrase or private key.</div></section>
   <section class="card"><div class="section-heading"><div><span class="section-eyebrow">CONNECTED SOURCES</span><h2>Wallet and exchange registry</h2></div></div><div class="tablewrap"><table><thead><tr><th>NETWORK / ACCOUNT</th><th>TYPE</th><th>STATUS</th></tr></thead><tbody>${walletRows}</tbody></table></div></section>
   <section class="card section"><div class="head"><div><span class="section-eyebrow">WALLET ACTIVITY</span><h2>Imported wallet transactions</h2><div class="small">Filter wallet and exchange activity.</div></div></div>
   <div class="filter-grid"><label>Search<input id="walletSearch" placeholder="Asset, date, hash"></label><label>Asset<select id="walletAsset"><option value="">All assets</option>${assets.map(asset=>`<option value="${esc(asset)}">${esc(asset)}</option>`).join('')}</select></label><label>Type<select id="walletType"><option value="">All types</option>${types.map(type=>`<option value="${esc(type)}">${esc(type)}</option>`).join('')}</select></label><label>Category<select id="walletCategory"><option value="">All categories</option>${categories.map(category=>`<option value="${esc(category)}">${esc(category)}</option>`).join('')}</select></label><label>Source<select id="walletSource"><option value="">All sources</option>${sources.map(source=>`<option value="${esc(source)}">${esc(source.replace(/^(etherscan-|mempool-|solana-|exchange-)/,'').replace(/-/g,' '))}</option>`).join('')}</select></label><label>Review status<select id="walletStatus"><option value="">All statuses</option><option>Needs review</option><option>Reviewed</option></select></label><label>Reconciliation<select id="walletReconciliation"><option value="">All</option><option value="yes">Reconciled</option><option value="no">Not reconciled</option></select></label><label>From date<input id="walletFrom" type="date"></label><label>To date<input id="walletTo" type="date"></label></div>
   <p id="walletActivitySummary" class="small" aria-live="polite"></p><div id="walletActivityTable">${table([...walletTransactions].sort((a,b)=>String(b.date).localeCompare(String(a.date))))}</div></section>`);
+  document.getElementById('walletProfileForm').onsubmit=e=>{
+    e.preventDefault();
+    const form=new FormData(e.currentTarget),network=String(form.get('network')||'');
+    const address=String(form.get('address')||'').trim(),tokenAddress=String(form.get('tokenAddress')||'').trim();
+    const networkInfo=walletProfileNetwork({network});
+    const enteredToken=String(form.get('token')||'').trim().toUpperCase();
+    const token=enteredToken||(tokenAddress?'TOKEN':networkInfo?.nativeAsset||'');
+    const decimals=Number(form.get('decimals'));
+    if(!networkInfo){alert('Choose a supported network.');return}
+    if(network==='bitcoin'&&(token!=='BTC'||tokenAddress)){alert('Bitcoin wallet profiles support BTC only; leave the token contract blank.');return}
+    if(network==='solana'&&!tokenAddress&&token!=='SOL'){alert('For a non-SOL token, enter its Solana mint address.');return}
+    if(evmNetworks.some(item=>item.id===network)){
+      if(!/^0x[a-fA-F0-9]{40}$/.test(address)){alert('Enter a valid public EVM address.');return}
+      if(tokenAddress&&!/^0x[a-fA-F0-9]{40}$/.test(tokenAddress)){alert('Enter a valid ERC-20 contract address.');return}
+      if(tokenAddress&&(!Number.isInteger(decimals)||decimals<0||decimals>255)){alert('Token decimals must be between 0 and 255.');return}
+    }else if(network==='solana'&&(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)||tokenAddress&&!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(tokenAddress))){
+      alert('Enter a valid public Solana address and mint, if applicable.');return
+    }else if(network==='bitcoin'&&!/^(bc1[ac-hj-np-z02-9]{11,71}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/i.test(address)){
+      alert('Enter a valid public Bitcoin mainnet address.');return
+    }
+    const id=Math.max(0,...db.wallets.map(wallet=>Number(wallet.id)||0))+1;
+    db.wallets.push({id,name:String(form.get('name')||'').trim(),token,network,address,tokenAddress,decimals});
+    save();render();
+  };
   const updateWalletActivity=()=>{
     const query=document.getElementById('walletSearch').value.trim().toLowerCase();
     const asset=document.getElementById('walletAsset').value;
@@ -1526,12 +2020,25 @@ function wallets(){
 }
 function importExport(){
   const evmOptions=evmNetworks.map(network=>`<option value="${network.chainId}">${esc(network.name)}</option>`).join('');
-  shell('Import / Export',`<section class="card"><span class="section-eyebrow">EXCHANGE CSV IMPORT</span><h2>Import exchange activity</h2><p class="small">Import user-downloaded Coinbase, Binance, or Kraken CSV exports. Generic CSV supports date, asset, type, quantity, price, fee, and transaction ID columns.</p><div class="formgrid"><div class="field"><label for="exchangeProvider">Exchange / format</label><select id="exchangeProvider"><option value="coinbase">Coinbase transaction history</option><option value="binance">Binance account or trade history</option><option value="kraken">Kraken ledger export</option><option value="csv">Generic normalized CSV</option></select></div><div class="field"><label for="exchangeCsv">CSV file</label><input id="exchangeCsv" type="file" accept=".csv,text/csv"></div></div><div class="row"><button class="btn alt" onclick="importExchangeCSV()">Import exchange CSV</button><button class="btn alt" onclick="csv()">Export transactions CSV</button></div><p id="exchangeImportStatus" class="small" aria-live="polite"></p><div class="notice">Imports are marked Needs review. Conversions, trade legs, missing prices, and non-reporting-currency quotes need manual review. No exchange passwords or API keys are requested.</div></section>
-  <section class="card section"><span class="section-eyebrow">EVM WALLET SYNC</span><h2>Sync a public EVM wallet address</h2><p class="small">Read-only history lookup. Select a supported network before syncing.</p><div class="formgrid"><div class="field"><label for="evmNetwork">EVM network</label><select id="evmNetwork">${evmOptions}</select></div><div class="field"><label>Public EVM wallet address</label><input id="walletAddress" placeholder="0x..." autocomplete="off"></div><div class="field"><label>Etherscan API key</label><input id="etherscanKey" type="password" placeholder="Enter API key for this sync only" autocomplete="off"></div></div><div class="row"><button class="btn" onclick="syncEtherscan()">Sync selected EVM wallet</button><span id="syncStatus" class="small" style="align-self:center"></span></div><div class="notice">Never enter a seed phrase or private key. The API key is used for this sync only and cleared afterward. Imported records require review.</div></section>
-  <section class="card section"><span class="section-eyebrow">BITCOIN WALLET SYNC</span><h2>Sync a public Bitcoin address</h2><p class="small">Read-only address history through mempool.space. Up to 1,000 transactions are fetched; larger histories need multiple imports or an export.</p><div class="row"><label class="field">Public Bitcoin mainnet address<input id="bitcoinAddress" placeholder="bc1… or legacy address" autocomplete="off"></label><button class="btn" onclick="syncBitcoinAddress()">Sync Bitcoin address</button><span id="bitcoinSyncStatus" class="small" aria-live="polite"></span></div><div class="notice">No private key or seed phrase is used. Network fees and address-level movements may need allocation and classification review.</div></section>
-  <section class="card section"><span class="section-eyebrow">SOLANA WALLET SYNC</span><h2>Sync a public Solana address</h2><p class="small">Read-only public RPC lookup of up to the latest 100 confirmed transactions. SPL tokens are labeled by mint address where metadata is not available.</p><div class="row"><label class="field">Public Solana address<input id="solanaAddress" placeholder="Base58 public address" autocomplete="off"></label><button class="btn" onclick="syncSolanaAddress()">Sync Solana address</button><span id="solanaSyncStatus" class="small" aria-live="polite"></span></div><div class="notice">No private key or seed phrase is used. RPC availability and rate limits may vary; review token mints, fees, swaps, and transfers.</div></section>
-  <section class="card section"><span class="section-eyebrow">ETHERSCAN CSV</span><h2>Import Etherscan transaction CSV</h2><p class="small">Select the EVM network matching the export. New records are added to Transactions and marked for review.</p><div class="row"><input id="etherscanCsv" type="file" accept=".csv,text/csv"><button class="btn alt" onclick="importEtherscanCSV()">Import Etherscan CSV</button></div><div class="notice">Imported Etherscan values start unpriced. Review transaction types and values before using reports.</div></section>
-  <section class="card section"><span class="section-eyebrow">BACKUP</span><h2>Export or restore workspace</h2><p class="small">A JSON backup contains transactions, accounts, and workspace settings. Store it securely.</p><div class="row"><button class="btn alt" onclick="backup()">Download JSON backup</button><label class="btn alt">Restore JSON backup <input id="restore" type="file" accept=".json" hidden></label></div></section>`);
+  const evmSyncOptions=evmNetworks.map(network=>`<option value="${network.chainId}">${esc(network.name)}</option>`).join('');
+  shell('Import / Export',`<section class="card import-intro"><span class="section-eyebrow">IMPORT & EXPORT</span><h2>Bring your activity in, or back it up</h2><p class="small">Choose a CSV import, sync a public wallet address, or use the export tools below.</p></section>
+  <details class="card import-flow" open><summary><span class="import-step">1</span><span class="import-summary-copy"><strong>Import from a CSV file</strong><small>Choose the exchange or wallet export you have</small></span></summary><div class="import-flow-body">
+    <details class="import-subflow" open><summary><strong>Exchange CSV</strong><small>Coinbase, Binance, Kraken or another format</small></summary><div class="import-subflow-body"><p class="small">Choose the exchange that created your file.</p><div class="formgrid"><div class="field"><label for="exchangeProvider">Exchange</label><select id="exchangeProvider"><option value="coinbase">Coinbase</option><option value="binance">Binance</option><option value="kraken">Kraken</option><option value="csv">Other / generic CSV</option></select></div><div class="field"><label for="exchangeCsv">CSV file</label><input id="exchangeCsv" type="file" accept=".csv,text/csv"></div></div><button class="btn" onclick="importExchangeCSV()">Import CSV</button><p id="exchangeImportStatus" class="small" aria-live="polite"></p></div></details>
+    <details class="import-subflow"><summary><strong>Etherscan CSV</strong><small>Import blockchain history exported from Etherscan</small></summary><div class="import-subflow-body"><p class="small">Select the same network used for the export.</p><div class="formgrid"><div class="field"><label for="etherscanCsvNetwork">Network</label><select id="etherscanCsvNetwork">${evmOptions}</select></div><div class="field"><label for="etherscanCsv">CSV file</label><input id="etherscanCsv" type="file" accept=".csv,text/csv"></div></div><button class="btn alt" onclick="importEtherscanCSV()">Import Etherscan CSV</button><p id="etherscanCsvStatus" class="small" aria-live="polite"></p></div></details>
+    <p class="small import-help">New records are added for review. Missing prices are fetched automatically when Binance has a matching market pair.</p>
+  </div></details>
+  <details class="card import-flow"><summary><span class="import-step">2</span><span class="import-summary-copy"><strong>Sync a wallet address</strong><small>Read public transaction history; never enter a private key or seed phrase</small></span></summary><div class="import-flow-body import-network-grid">
+    <section class="import-network"><h3>EVM networks</h3><p class="small">Ethereum, Base, Arbitrum, Optimism, Polygon, BNB Chain or Avalanche. Imports all available ERC-20 history; no token ticker or contract is needed.</p><div class="field"><label for="evmNetwork">Network</label><select id="evmNetwork">${evmSyncOptions}</select></div><div class="field"><label for="walletAddress">Public wallet address</label><input id="walletAddress" placeholder="0x..." autocomplete="off"></div><div class="field"><label for="etherscanKey">Etherscan API key</label><input id="etherscanKey" type="password" placeholder="For this sync only" autocomplete="off"></div><button class="btn" onclick="syncEtherscan()">Sync EVM wallet</button><span id="syncStatus" class="small" aria-live="polite"></span></section>
+    <section class="import-network"><h3>Bitcoin</h3><p class="small">Reads up to 1,000 transactions from mempool.space.</p><div class="field"><label for="bitcoinAddress">Public Bitcoin address</label><input id="bitcoinAddress" placeholder="bc1... or legacy address" autocomplete="off"></div><button class="btn" onclick="syncBitcoinAddress()">Sync Bitcoin</button><span id="bitcoinSyncStatus" class="small" aria-live="polite"></span></section>
+    <section class="import-network"><h3>Solana</h3><p class="small">Fetches paginated confirmed history from public RPC. Older history may be unavailable from the provider.</p><div class="field"><label for="solanaAddress">Public Solana address</label><input id="solanaAddress" placeholder="Base58 public address" autocomplete="off"></div><button class="btn" onclick="syncSolanaAddress()">Sync Solana</button><span id="solanaSyncStatus" class="small" aria-live="polite"></span></section>
+  </div><p class="small import-help">Syncing is read-only. EVM sync asks for an Etherscan API key each time; it is not saved. Imported activity and classifications still need review.</p></details>
+  <section class="card section"><h2>Export or restore data</h2><p class="small">Download a transaction CSV, save a full workspace backup, or restore from a backup file.</p><div class="import-export-actions"><div><strong>Transactions</strong><span class="small">Export transaction rows as CSV.</span><button class="btn alt" onclick="csv()">Export transactions CSV</button></div><div><strong>Full workspace</strong><span class="small">Includes transactions, wallets, accounts and settings.</span><div class="row"><button class="btn alt" onclick="backup()">Download backup</button><label class="btn alt import-restore">Choose backup<input id="restore" type="file" accept=".json" hidden></label></div><p class="small" id="restoreStatus" aria-live="polite">A validation preview appears before any restore is applied.</p></div></div></section><section class="card section"><h2>Data integrity</h2><p class="small">Check for duplicate transaction identifiers, repeated import keys, missing journal references, and unbalanced entries. The check is read-only.</p><button class="btn alt" type="button" onclick="checkWorkspaceIntegrity()">Check workspace integrity</button></section>`);
+  [document.querySelectorAll('.import-flow'),document.querySelectorAll('.import-subflow')].forEach(group=>{
+    const panels=[...group];
+    panels.forEach(panel=>panel.addEventListener('toggle',()=>{
+      if(panel.open)panels.filter(other=>other!==panel).forEach(other=>other.open=false);
+    }));
+  });
   document.getElementById('restore').onchange=restoreBackup;
 }
 function pricing(){
@@ -1542,20 +2049,20 @@ function pricing(){
   const liveRows=holdings.length?holdings.map(item=>{
     const record=marketPriceFor(item.asset),value=record?money(record.price*item.qty):'Not fetched';
     const updated=record?.lastUpdatedAt?new Date(record.lastUpdatedAt).toLocaleString():'—';
-    return `<tr><td><b>${esc(item.asset)}</b></td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${record?money(record.price):'—'}</td><td>${value}</td><td>${updated}</td></tr>`;
-  }).join(''):'<tr><td colspan="5" class="empty-state">No estimated holdings to value yet.</td></tr>';
-  const mappings={...defaultCoinGeckoIds,...(db.settings.coingeckoIds||{})};
-  const mappingText=Object.entries(mappings).map(([ticker,id])=>`${ticker}=${id}`).join('\n');
-  shell('Pricing',`<div class="grid stats"><section class="card"><span class="metric-label">Priced transactions</span><strong class="metric">${priced.length}</strong><span class="metric-note">${db.settings.currency} reporting currency</span></section><section class="card"><span class="metric-label">Missing prices</span><strong class="metric">${missing.length}</strong><span class="metric-note">Require manual or historical review</span></section></div>
-  <section class="card"><div class="head"><div><span class="section-eyebrow">MARKET VALUATION</span><h2>Live CoinGecko prices</h2><p class="small">Refreshes current prices for estimated net holdings in ${esc(db.settings.currency)}.</p></div><button class="btn" onclick="fetchLivePrices()">Refresh live prices</button></div><div class="row"><label class="field">CoinGecko Demo API key (optional for live quotes; used for historical access)<input id="coinGeckoApiKey" type="password" autocomplete="off" placeholder="Entered for this request only"></label></div><p id="livePriceStatus" class="small" aria-live="polite"></p><div class="tablewrap"><table><thead><tr><th>ASSET</th><th>EST. QUANTITY</th><th>UNIT PRICE</th><th>EST. VALUE</th><th>UPDATED</th></tr></thead><tbody>${liveRows}</tbody></table></div><div class="notice">Live prices are on-demand snapshots. Net quantities come from recorded activity and can omit unimported wallets, internal transfers, or other history.</div></section>
-  <section class="card section"><div class="section-heading"><div><span class="section-eyebrow">ASSET IDENTIFIERS</span><h2>CoinGecko ID mappings</h2><p class="small">Ticker symbols are ambiguous. Verify IDs against the intended asset before fetching or using prices.</p></div></div><form id="coinGeckoMappingForm"><div class="field"><label for="coinGeckoMappings">One mapping per line: TICKER=coin-gecko-id</label><textarea id="coinGeckoMappings" rows="6" spellcheck="false">${esc(mappingText)}</textarea></div><button class="btn alt" type="submit">Save CoinGecko IDs</button><span id="coinGeckoMappingStatus" class="small" aria-live="polite"></span></form><p class="small"><a href="https://www.coingecko.com/en/coins/" target="_blank" rel="noopener">Find a CoinGecko coin ID</a>. API keys are never saved in this browser.</p></section>
-  <section class="card section"><div class="head"><div><h2>Unpriced transactions</h2><div class="small">Fetch daily CoinGecko historical snapshots or enter reviewed prices in Transactions.</div></div><button class="btn alt" onclick="fetchMissingPrices()">Fetch missing historical prices</button></div><p id="priceStatus" class="small" aria-live="polite"></p><div class="tablewrap"><table><thead><tr><th>DATE</th><th>ASSET</th><th>TYPE</th><th>QUANTITY</th><th>STATUS</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><div class="notice">Historical prices are CoinGecko snapshots at 00:00 UTC for the requested date. Historical API access may require a CoinGecko Demo key and is limited by the account plan. Verify every fetched price, especially tokens with similar tickers.</div></section>`);
-  document.getElementById('coinGeckoMappingForm').onsubmit=e=>{e.preventDefault();saveCoinGeckoMappings()};
+    return `<tr><td><b>${esc(item.asset)}</b></td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${record?money(record.price):'—'}</td><td>${value}</td><td>${esc(record?.symbol||'—')}</td><td>${updated}</td></tr>`;
+  }).join(''):'<tr><td colspan="6" class="empty-state">No estimated holdings to value yet.</td></tr>';
+  const mappings=db.settings.binanceSymbols||{};
+  const mappingText=Object.entries(mappings).map(([ticker,symbol])=>`${ticker}=${symbol}`).join('\n');
+  shell('Pricing',`<div class="grid stats pricing-stats"><section class="card metric-card"><span class="metric-label">Priced transactions</span><strong class="metric">${priced.length}</strong><span class="metric-note">${db.settings.currency} reporting currency</span></section><section class="card metric-card"><span class="metric-label">Missing prices</span><strong class="metric">${missing.length}</strong><span class="metric-note">Require manual or historical review</span></section></div>
+  <section class="card"><div class="head"><div><span class="section-eyebrow">MARKET VALUATION</span><h2>Live Binance prices</h2><p class="small">Refreshes current prices for estimated net holdings in ${esc(db.settings.currency)}.</p></div><button class="btn" onclick="fetchLivePrices()">Refresh live prices</button></div><p id="livePriceStatus" class="small" aria-live="polite"></p><div class="tablewrap"><table><thead><tr><th>ASSET</th><th>EST. QUANTITY</th><th>UNIT PRICE</th><th>EST. VALUE</th><th>BINANCE PAIR</th><th>UPDATED</th></tr></thead><tbody>${liveRows}</tbody></table></div><div class="notice">Binance public market-data endpoints do not require an API key. USD prices use USDT/USDC spot pairs (stablecoin-to-USD treated as 1); other reporting currencies use a direct pair or a USDT conversion pair when available. Live values are snapshots and may be unavailable for unsupported assets or pairs.</div></section>
+  <section class="card section"><div class="section-heading"><div><span class="section-eyebrow">ASSET IDENTIFIERS</span><h2>Binance symbol mappings</h2><p class="small">Ticker symbols can be ambiguous. Map a transaction asset to its Binance base-asset symbol; Solana mint IDs can also be mapped once identified.</p></div></div><form id="binanceSymbolForm"><div class="field"><label for="binanceSymbols">One mapping per line: exact transaction ticker=BINANCE_SYMBOL</label><textarea id="binanceSymbols" rows="6" spellcheck="false">${esc(mappingText)}</textarea></div><button class="btn alt" type="submit">Save Binance mappings</button><span id="binanceSymbolStatus" class="small" aria-live="polite"></span></form><p class="small">Only map a token after confirming its contract matches the Binance-listed asset. Example: <code>SPL:mint-address=TOKEN</code>. Mappings are stored in this browser.</p></section>
+  <section class="card section"><div class="head"><div><h2>Unpriced transactions</h2><div class="small">Fetch Binance historical daily close prices or enter reviewed prices in Transactions.</div></div><button class="btn alt" onclick="fetchMissingPrices()">Fetch missing historical prices</button></div><p id="priceStatus" class="small" aria-live="polite"></p><div class="tablewrap"><table><thead><tr><th>DATE</th><th>ASSET</th><th>TYPE</th><th>QUANTITY</th><th>STATUS</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><div class="notice">Historical transaction prices use Binance daily candle closes (UTC). For fiat reporting currencies other than USD, the app uses a direct quote pair or converts through available USDT spot pairs. Missing pairs and out-of-history dates are reported; verify fetched values before accounting or tax use.</div></section>`);
+  document.getElementById('binanceSymbolForm').onsubmit=e=>{e.preventDefault();saveBinanceSymbols()};
 }
 function assets(){
   const holdings=dashboardHoldings();
   const rows=holdings.length?holdings.map(item=>{const price=marketPriceFor(item.asset);return `<tr><td><b>${esc(item.asset)}</b></td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${esc(item.sources.join(', ')||'Manual / imported')}</td><td>${price?money(price.price*item.qty):'—'}</td><td><span class="tag">${item.activity} activity records</span></td></tr>`}).join(''):'<tr><td colspan="5" class="empty-state">No estimated balances from the current transaction history.</td></tr>';
-  shell('Assets',`<section class="card"><div class="section-heading"><div><span class="section-eyebrow">PORTFOLIO ASSETS</span><h2>Holdings overview</h2><p class="small">Net units estimated from recorded inflows and outflows.</p></div><a class="subtle-link" href="pricing.html">Manage prices →</a></div><div class="tablewrap"><table><thead><tr><th>ASSET</th><th>EST. QUANTITY</th><th>SOURCE</th><th>CURRENT VALUE (${esc(db.settings.currency)})</th><th>ACTIVITY</th></tr></thead><tbody>${rows}</tbody></table></div><p class="chart-footnote">Current values use the last fetched CoinGecko price. Transfers and unpriced history can make balances incomplete.</p></section>`);
+  shell('Assets',`<section class="card"><div class="section-heading"><div><span class="section-eyebrow">PORTFOLIO ASSETS</span><h2>Holdings overview</h2><p class="small">Net units estimated from recorded inflows and outflows.</p></div><a class="subtle-link" href="pricing.html">Manage prices →</a></div><div class="tablewrap"><table><thead><tr><th>ASSET</th><th>EST. QUANTITY</th><th>SOURCE</th><th>CURRENT VALUE (${esc(db.settings.currency)})</th><th>ACTIVITY</th></tr></thead><tbody>${rows}</tbody></table></div><p class="chart-footnote">Current values use the last fetched Binance price. Transfers and unpriced history can make balances incomplete.</p></section>`);
 }
 function categories(){
   const descriptions={
