@@ -1206,6 +1206,7 @@ async function runWalletSync(address,chainId){
   // Everything was fetched before this point, so a failed request never leaves a partial sync.
   const start=db.transactions.length;
   let added=0,already=0;
+  const savedBefore=localStorage.getItem(KEY);
   for(const record of fetched.records){if(addImported(record))added++;else already++}
   const imported=db.transactions.slice(start);
   postPendingTransactions(imported);
@@ -1217,10 +1218,17 @@ async function runWalletSync(address,chainId){
     const walletId=Math.max(0,...db.wallets.map(wallet=>Number(wallet.id)||0))+1;
     db.wallets.push({id:walletId,name:`${network.name} ${address.slice(0,6)}…${address.slice(-4)}`,token:network.nativeAsset,network:network.id,address,tokenAddress:'',decimals:18});
   }
-  save();
+  try{save()}catch(error){
+    // Browser storage (about 5 MB) is full: undo this sync completely instead of leaving a partial one.
+    db=JSON.parse(savedBefore||'null')||JSON.parse(JSON.stringify(seed));
+    for(const name of ['journalEntries','wallets','walletSyncs','hiddenTokens','trustedTokens'])if(!Array.isArray(db[name]))db[name]=[];
+    syncState.busy=false;render();
+    setSyncMessage(`This wallet has ${fetched.records.length} records, more than this browser can store (about 5 MB for the whole workspace). Nothing was saved. Remove fake tokens or old data first, or use the server version of the subledger for large wallets.`,'error');
+    return;
+  }
   syncState.fetched[id]=fetched;delete syncState.causes[id];syncState.selected=id;syncState.busy=false;
   const stats=fetched.stats;
-  const summary=`Synced ${fetched.records.length} on-chain records: ${added} new, ${already} already in the software.${stats.failed?` ${stats.failed} failed transaction${stats.failed===1?' was':'s were'} booked as gas only.`:''}${stats.zeroValue?` ${stats.zeroValue} zero-value spam transfer${stats.zeroValue===1?' was':'s were'} ignored.`:''}${stats.hiddenSkipped?` ${stats.hiddenSkipped} record${stats.hiddenSkipped===1?'':'s'} of removed fake tokens skipped.`:''}`;
+  const summary=`Synced ${fetched.records.length} on-chain records: ${added} new, ${already} already in the software.${stats.failed?` ${stats.failed} failed transaction${stats.failed===1?' was':'s were'} booked as gas only.`:''}${stats.zeroValue?` ${stats.zeroValue} zero-value transfer${stats.zeroValue===1?' was':'s were'} ignored: these are address-poisoning attempts, so never copy a recipient address from this wallet's history.`:''}${stats.hiddenSkipped?` ${stats.hiddenSkipped} record${stats.hiddenSkipped===1?'':'s'} of removed fake tokens skipped.`:''}`;
   render();setSyncMessage(summary,'ok');
   await checkWalletBalances(id,summary);
   const fake=new Set(fakeCandidatesFor(sync).filter(item=>item.verdict==='likely').map(item=>item.contract));
