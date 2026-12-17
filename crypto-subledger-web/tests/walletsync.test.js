@@ -141,7 +141,7 @@ test('flags fake tokens with reasons and leaves the real ones alone', () => {
   assert.equal(fake.verdict, 'likely');
   assert.ok(fake.reasons.some(reason => reason.includes('official USDT')));
   assert.ok(fake.reasons.some(reason => reason.includes('website')));
-  assert.ok(fake.reasons.some(reason => reason.includes('zero-value')));
+  assert.equal(fake.reasons.some(reason => reason.includes('zero-value')), false);
   assert.equal(ws.fakeTokenCandidates(fetched.records, WALLET, 1, { trustedContracts: [FAKE_USDT] }).length, 0);
   const hidden = ws.normalizeHistory(history(), { address: WALLET, chainId: 1, hiddenContracts: [FAKE_USDT] });
   assert.equal(hidden.records.some(record => record.tokenContract === FAKE_USDT), false);
@@ -173,4 +173,30 @@ test('retries rate limits and explains key and plan errors', async () => {
   assert.equal(attempts, 2);
   await assert.rejects(ws.callEtherscan({}, { fetchJson: async () => ({ status: '0', message: 'NOTOK', result: 'Invalid API Key' }), sleep: async () => {} }), /rejected the API key/);
   await assert.rejects(ws.callEtherscan({}, { network: ws.networkByChain(8453), fetchJson: async () => ({ status: '0', message: 'NOTOK', result: 'Free API access is not supported for this chain. Please upgrade your api plan for full chain coverage.' }), sleep: async () => {} }), /Base needs a paid Etherscan API plan/);
+});
+
+test('never flags official tokens, even when poisoners send them zero-value transfers', () => {
+  const data = history();
+  // Address poisoning: real USDC contract, amount 0, in a transaction the wallet never sent.
+  data.tokentx.push({ hash: '0xf1', blockNumber: '110', timeStamp: '1700001000', from: WALLET, to: '0x2222222222222222222222222222222222222299', value: '0', tokenDecimal: '6', tokenSymbol: 'USDC', tokenName: 'USD Coin', contractAddress: USDC, logIndex: '1' });
+  // Look-alike fake token emitting a spoofed "sent from your wallet" event.
+  const LOOKALIKE = '0x2fcad5a5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  data.tokentx.push({ hash: '0xf2', blockNumber: '111', timeStamp: '1700001100', from: WALLET, to: '0x2222222222222222222222222222222222222299', value: '438000000', tokenDecimal: '6', tokenSymbol: 'U\u206fS\u206fD\u03a4', tokenName: 'Tether USD', contractAddress: LOOKALIKE, logIndex: '2' });
+  // Plain-ASCII fake that does not imitate anything, only spoofs a send.
+  const PLAIN = '0x3854c207bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  data.tokentx.push({ hash: '0xf3', blockNumber: '112', timeStamp: '1700001200', from: WALLET, to: OTHER, value: '1', tokenDecimal: '0', tokenSymbol: 'ERC', tokenName: 'ERC', contractAddress: PLAIN, logIndex: '3' });
+  const fetched = ws.normalizeHistory(data, { address: WALLET, chainId: 1 });
+  const candidates = ws.fakeTokenCandidates(fetched.records, WALLET, 1, { zeroValueByContract: fetched.zeroValueByContract });
+  const contracts = candidates.map(item => item.contract);
+  assert.equal(contracts.includes(USDC), false);
+  assert.ok(ws.isOfficialContract(1, USDC));
+  const lookalike = candidates.find(item => item.contract === LOOKALIKE);
+  assert.equal(lookalike.verdict, 'likely');
+  assert.ok(lookalike.reasons.some(reason => reason.includes('never signed')));
+  assert.ok(lookalike.reasons.some(reason => reason.includes('look-alike')));
+  const plain = candidates.find(item => item.contract === PLAIN);
+  assert.equal(plain.verdict, 'likely');
+  assert.deepEqual(plain.reasons, ['1 fake "sent" transfer in transactions this wallet never signed (address poisoning)']);
+  // A real USDC send that the wallet signed (0xa4) is not treated as spoofed.
+  assert.equal(candidates.some(item => item.contract === USDC), false);
 });

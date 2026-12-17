@@ -600,33 +600,51 @@
     return Object.prototype.hasOwnProperty.call(table, symbol) ? table[symbol] : null;
   }
 
+  function isOfficialContract(chainId, contract) {
+    const table = KNOWN_TOKENS[Number(chainId)] || {};
+    return Object.values(table).some(list => list.includes(lower(contract)));
+  }
+
+  // Zero-value transfers are NOT a fake-token signal: address poisoners call the
+  // real USDC/USDT contracts with amount 0. They are counted at sync time instead.
+  // Spoofed transfers are: a fake token emits "sent from your wallet" events inside
+  // transactions your wallet never signed, to plant a look-alike address in history.
   function fakeTokenCandidates(transactions, address, chainId, options = {}) {
     const network = networkByChain(chainId);
+    const wallet = lower(address);
     const trusted = new Set((options.trustedContracts || []).map(lower));
-    const zeroValue = options.zeroValueByContract || {};
     const priced = options.isPriced || (() => false);
     const tokens = new Map();
+    const sentHashes = new Set();
     for (const tx of transactions) {
-      if (!belongsToWallet(tx, address, network) || !tx.tokenContract) continue;
+      if (!belongsToWallet(tx, address, network)) continue;
+      if (!tx.tokenContract && lower(tx.from) === wallet && tx.txHash) sentHashes.add(lower(tx.txHash));
+      if (!tx.tokenContract) continue;
       const contract = lower(tx.tokenContract);
-      if (!tokens.has(contract)) tokens.set(contract, { contract, symbol: String(tx.tokenSymbolRaw || tx.asset || ''), name: String(tx.tokenName || ''), records: [], incoming: 0, outgoing: 0, nft: Boolean(tx.nft) });
+      if (!tokens.has(contract)) tokens.set(contract, { contract, symbol: String(tx.tokenSymbolRaw || tx.asset || ''), name: String(tx.tokenName || ''), records: [], incoming: 0, outgoing: 0, spoofed: 0, nft: Boolean(tx.nft) });
       const token = tokens.get(contract);
       token.records.push(tx);
       if (lower(tx.type) === 'deposit') token.incoming++;
-      if (lower(tx.type) === 'withdrawal' || lower(tx.type) === 'sell') token.outgoing++;
+      if (lower(tx.type) === 'withdrawal' || lower(tx.type) === 'sell') {
+        token.outgoing++;
+        if (tx.txHash && !sentHashes.has(lower(tx.txHash))) token.spoofedCandidates = (token.spoofedCandidates || []).concat(lower(tx.txHash));
+      }
     }
     const results = [];
     for (const token of tokens.values()) {
-      if (trusted.has(token.contract)) continue;
+      if (trusted.has(token.contract) || isOfficialContract(chainId, token.contract)) continue;
+      // Re-check after all native rows are known (transactions are not sorted by kind).
+      token.spoofed = (token.spoofedCandidates || []).filter(hash => !sentHashes.has(hash)).length;
+      delete token.spoofedCandidates;
       const strong = [], weak = [];
       const text = `${token.symbol} ${token.name}`;
       const symbol = token.symbol.toUpperCase();
       if (URL_PATTERN.test(text)) strong.push('Name or symbol contains a website or link');
       if (BAIT_PATTERN.test(text)) strong.push('Name uses bait words such as "claim", "reward" or "visit"');
-      if (NON_ASCII.test(token.symbol) || NON_ASCII.test(token.name)) strong.push('Uses look-alike or non-standard characters');
+      if (NON_ASCII.test(token.symbol) || NON_ASCII.test(token.name)) strong.push('Uses look-alike or hidden characters to imitate a real token');
       const official = knownContractsFor(chainId, symbol);
-      if (official && !official.includes(token.contract)) strong.push(`Uses the ${symbol} symbol but is not the official ${symbol} contract on ${network.name}`);
-      if (zeroValue[token.contract]) strong.push(`${zeroValue[token.contract]} zero-value transfer${zeroValue[token.contract] === 1 ? '' : 's'} (address-poisoning pattern)`);
+      if (official) strong.push(`Uses the ${symbol} symbol but is not the official ${symbol} contract on ${network.name}`);
+      if (token.spoofed && sentHashes.size) strong.push(`${token.spoofed} fake "sent" transfer${token.spoofed === 1 ? '' : 's'} in transactions this wallet never signed (address poisoning)`);
       if (!official && token.incoming && !token.outgoing && !token.nft && !token.records.some(priced)) weak.push('Only ever received, never sent, and has no market price');
       if (token.nft && token.incoming && !token.outgoing && (URL_PATTERN.test(text) || BAIT_PATTERN.test(text))) strong.push('Unsolicited NFT with a link or bait name');
       if (!strong.length && !weak.length) continue;
@@ -640,6 +658,6 @@
     networkByChain, parseAddressInput, toDecimalString, friendlyError,
     callEtherscan, fetchDataset, fetchHistory, normalizeHistory,
     softwareBalances, compareBalances, diagnose, projectAfterFixes, residualCauses,
-    fakeTokenCandidates, assetKey, belongsToWallet
+    fakeTokenCandidates, isOfficialContract, assetKey, belongsToWallet
   };
 });
