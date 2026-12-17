@@ -26,7 +26,9 @@ An auditable crypto accounting subledger and tax platform.
 2. Run `docker compose up --build`.
 3. API health: http://localhost:8000/health
 4. API docs: http://localhost:8000/docs
-5. Frontend: http://localhost:3000
+5. Frontend: http://localhost:3000 (sign in, add wallets and exchange accounts, review imports)
+
+To run the frontend outside Docker, start the API on port 8000 and run `npm install` and `npm run dev` in `frontend/`; see [frontend/README.md](frontend/README.md).
 
 The initial API is intentionally small. The next implementation milestone is the persistent chart of accounts and journal-entry posting service.
 
