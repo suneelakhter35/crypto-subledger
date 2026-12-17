@@ -26,7 +26,10 @@ with sample CSVs. Local development only.
   one exchange trade. Each unclassified row shows a suggested classification (dashed
   outline) that is saved only when you approve it; approve rows one at a time or select
   several and approve them together. Reviewed rows can be reopened. Viewers see the queue
-  read-only.
+  read-only. The Value column shows each row's value in the reporting currency and where the
+  price came from; accountants can set or clear a price by hand.
+- `/orgs/{id}/pricing`: fetch missing prices from Binance, see what could not be priced and why,
+  manage symbol mappings, and look up live prices (see `docs/PRICING.md`).
 
 ## Notes
 

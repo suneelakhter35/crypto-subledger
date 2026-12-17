@@ -28,8 +28,8 @@
 - [x] Import Apna SubLedger browser backups (transactions, review status, chart of accounts, journal entries, EVM wallets)
 
 ## Milestone 3 — Valuation and reconciliation
-- [ ] Price provider abstraction
-- [ ] Valuation snapshots
+- [x] Price provider abstraction (Binance daily closes and live prices, shared cache)
+- [x] Valuation snapshots (per-event valuations: market, manual, or from the import)
 - [ ] Wallet/exchange balance snapshots
 - [ ] Reconciliation exceptions and workflow
 

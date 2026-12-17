@@ -23,6 +23,7 @@ export function AppShell({
             <nav className="tabs">
               <Link className={path === base ? "active" : ""} href={base!}>Sources</Link>
               <Link className={path === `${base}/review` ? "active" : ""} href={`${base}/review`}>Review</Link>
+              <Link className={path === `${base}/pricing` ? "active" : ""} href={`${base}/pricing`}>Pricing</Link>
             </nav>
           </>
         )}

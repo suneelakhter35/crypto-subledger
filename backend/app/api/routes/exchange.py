@@ -11,6 +11,7 @@ from app.db import get_db
 from app.exchange.csv_formats import CsvFormatError
 from app.exchange.importer import import_csv
 from app.models import ExchangeAccount, ExchangeEvent, ImportRun, new_id
+from app.pricing.service import attach_valuations
 from app.review import apply_review
 from app.schemas import (
     EventClassification, EventReviewUpdate, ExchangeAccountCreate, ExchangeAccountRead,
@@ -130,9 +131,10 @@ def list_events(
         query = query.where(ExchangeEvent.asset == asset.upper())
     if group_ref:
         query = query.where(ExchangeEvent.group_ref == group_ref)
-    return db.scalars(
+    events = db.scalars(
         query.order_by(ExchangeEvent.occurred_at.desc(), ExchangeEvent.event_key).limit(limit).offset(offset)
     ).all()
+    return attach_valuations(db, organization_id, "exchange", list(events))
 
 
 @router.patch("/exchange-events/{event_id}", response_model=ExchangeEventRead)

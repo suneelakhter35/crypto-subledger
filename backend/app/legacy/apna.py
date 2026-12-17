@@ -31,6 +31,7 @@ from app.models import (
     Account, BlockchainWallet, ExchangeAccount, ExchangeEvent, ImportRun, JournalEntry, JournalLine,
     Organization, RawSourceRecord, new_id,
 )
+from app.pricing.service import add_mappings
 from app.schemas import MAX_WHOLE_DIGITS
 
 SOURCE = "apna_backup"
@@ -288,9 +289,14 @@ def import_backup(
     raw("settings", "settings", settings)
     later = {k: settings[k] for k in ("method", "country", "taxYear", "reportRange", "reportAsOf")
              if settings.get(k) not in (None, "")}
-    if settings.get("binanceSymbols"):
-        later["binanceSymbols"] = settings["binanceSymbols"]
     s.data["kept_for_later"] = later
+    s.data["price_mappings_created"] = 0
+    if isinstance(settings.get("binanceSymbols"), dict):
+        created, problems = add_mappings(db, org_id, {str(k): str(v) for k, v in settings["binanceSymbols"].items()},
+                                         actor_user_id)
+        s.data["price_mappings_created"] = len(created)
+        for problem in problems:
+            s.warn(f"Binance symbol mapping not created: {problem}")
 
     # --- transactions -> exchange events ---------------------------------------------------
     seen_keys: set[str] = set()
