@@ -6,7 +6,7 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { AppShell, Notice } from "../../../components/AppShell";
 import { canWrite, useOrganization, useUser } from "../../../components/session";
 import { api } from "../../../lib/api";
-import { CHAINS, chainName, dateTime, shortAddress } from "../../../lib/format";
+import { CHAINS, chainName, dateTime, exchangeName, shortAddress } from "../../../lib/format";
 import type { ExchangeAccount, ImportRun, Wallet } from "../../../lib/types";
 
 const FEEDS = ["txlist", "txlistinternal", "tokentx"];
@@ -58,7 +58,7 @@ export default function SourcesPage() {
       return w ? `${w.label || shortAddress(w.address)} · ${chainName(w.chain_id)}` : "Wallet";
     }
     const a = accounts.find((x) => x.id === run.exchange_account_id);
-    return a ? `${a.label} · ${a.exchange}` : "Exchange account";
+    return a ? `${a.label} · ${exchangeName(a.exchange)}` : "Exchange account";
   };
 
   async function act(action: () => Promise<unknown>, success: string) {
@@ -110,7 +110,7 @@ export default function SourcesPage() {
       <section>
         <div className="section-head">
           <h2>Exchange accounts</h2>
-          <span className="muted small">Upload CSV exports: Coinbase, Binance, Kraken or a generic CSV.</span>
+          <span className="muted small">Upload CSV exports: Coinbase, Binance, Kraken or a generic CSV. Apna SubLedger imports appear here too.</span>
         </div>
         <div className="table-wrap"><table className="data">
           <thead><tr><th>Label</th><th>Exchange</th><th /></tr></thead>
@@ -119,10 +119,10 @@ export default function SourcesPage() {
             {accounts.map((a) => (
               <tr key={a.id}>
                 <td>{a.label}</td>
-                <td className="capitalize">{a.exchange}</td>
+                <td>{exchangeName(a.exchange)}</td>
                 <td className="actions-cell">
                   <Link className="btn ghost small" href={`/orgs/${orgId}/review?source=exchange:${a.id}`}>Review</Link>
-                  {writable && <UploadButton orgId={orgId} account={a} onResult={(kind, text) => { setMessage({ kind, text }); loadAll().catch(() => undefined); }} />}
+                  {writable && a.exchange !== "apna" && <UploadButton orgId={orgId} account={a} onResult={(kind, text) => { setMessage({ kind, text }); loadAll().catch(() => undefined); }} />}
                 </td>
               </tr>
             ))}

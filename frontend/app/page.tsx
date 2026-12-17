@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { type FormEvent, useEffect, useState } from "react";
+import { ApnaImport } from "../components/ApnaImport";
 import { AppShell, Notice } from "../components/AppShell";
 import { useUser } from "../components/session";
 import { api } from "../lib/api";
@@ -51,6 +52,7 @@ export default function OrganizationsPage() {
         <label>Currency<input required pattern="[A-Za-z]{3}" maxLength={3} size={4} value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} /></label>
         <button className="btn">Create</button>
       </form>
+      {orgs !== null && <ApnaImport orgs={orgs} onImported={load} />}
     </AppShell>
   );
 }

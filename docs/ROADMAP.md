@@ -25,6 +25,7 @@
 - [x] Idempotency and deduplication
 - [x] Import review interface (sign-in, sources with sync and CSV upload, review queue)
 - [x] Server-side Etherscan sync with resumable block cursors
+- [x] Import Apna SubLedger browser backups (transactions, review status, chart of accounts, journal entries, EVM wallets)
 
 ## Milestone 3 — Valuation and reconciliation
 - [ ] Price provider abstraction

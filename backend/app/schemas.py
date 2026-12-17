@@ -427,3 +427,8 @@ class ExchangeEventRead(BaseModel):
     raw_record_id: str | None
     import_run_id: str | None
     imported_at: datetime
+
+
+class ApnaImportResult(BaseModel):
+    exchange_account: ExchangeAccountRead
+    import_run: ImportRunRead

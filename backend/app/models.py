@@ -294,13 +294,13 @@ class RawSourceRecord(Base):
 
 
 class ExchangeAccount(Base):
-    """An exchange account whose history arrives as CSV exports."""
+    """An exchange account whose history arrives as CSV exports, or ("apna") an imported Apna SubLedger register."""
 
     __tablename__ = "exchange_accounts"
     __table_args__ = (
         UniqueConstraint("organization_id", "exchange", "label", name="uq_exchange_account_label"),
         CheckConstraint(
-            "exchange IN ('coinbase', 'binance', 'kraken', 'other')", name="ck_exchange_account_exchange"
+            "exchange IN ('coinbase', 'binance', 'kraken', 'other', 'apna')", name="ck_exchange_account_exchange"
         ),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

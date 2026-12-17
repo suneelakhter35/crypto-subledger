@@ -67,3 +67,11 @@ export function chainName(id: number): string {
 export function label(value: string): string {
   return value.replace(/_/g, " ");
 }
+
+const EXCHANGE_NAMES: Record<string, string> = {
+  coinbase: "Coinbase", binance: "Binance", kraken: "Kraken", other: "Generic CSV", apna: "Apna SubLedger import",
+};
+
+export function exchangeName(exchange: string): string {
+  return EXCHANGE_NAMES[exchange] ?? exchange;
+}
