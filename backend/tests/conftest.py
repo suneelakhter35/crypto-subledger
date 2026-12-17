@@ -2,7 +2,7 @@ import os
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -18,6 +18,11 @@ if TEST_DATABASE_URL.startswith("sqlite"):
     engine = create_engine(
         TEST_DATABASE_URL, connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
+
+    @event.listens_for(engine, "connect")
+    def _sqlite_foreign_keys(dbapi_connection, _record):
+        # SQLite ignores foreign keys unless asked; PostgreSQL always enforces them.
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
 else:
     engine = create_engine(TEST_DATABASE_URL)
 TestingSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)

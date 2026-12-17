@@ -8,6 +8,7 @@ from app.api.routes.organizations import router as organizations_router
 from app.api.routes.periods import router as periods_router
 from app.api.routes.ledger import router as ledger_router
 from app.api.routes.blockchain import router as blockchain_router
+from app.api.routes.exchange import router as exchange_router
 
 app = FastAPI(title="Crypto SubLedger API", version="0.5.0", description="Auditable crypto accounting subledger and tax platform API.")
 app.include_router(health_router)
@@ -15,6 +16,7 @@ app.include_router(auth_router)
 app.include_router(organizations_router)
 app.include_router(ledger_router)
 app.include_router(blockchain_router)
+app.include_router(exchange_router)
 app.include_router(periods_router)
 app.include_router(audit_router)
 

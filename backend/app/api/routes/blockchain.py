@@ -1,5 +1,4 @@
 from collections.abc import Callable
-from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
@@ -14,6 +13,7 @@ from app.blockchain.etherscan import NATIVE_ASSET, EtherscanClient, EtherscanSet
 from app.blockchain.ingest import ingest_events
 from app.blockchain.sync import ACTIVE_STATUSES, SOURCE as ETHERSCAN_SOURCE, fail_stale_runs, run_etherscan_sync
 from app.db import get_db
+from app.review import apply_review
 from app.models import BlockchainTransaction, BlockchainWallet, ImportRun, new_id
 from app.schemas import (
     BlockchainBatchCreate, BlockchainBatchResult, BlockchainEventRead, EventClassification,
@@ -128,22 +128,8 @@ def review_event(organization_id: str, event_id: str, payload: EventReviewUpdate
     )
     if event is None:
         raise HTTPException(status_code=404, detail="Event not found in this organization")
-    before = {"classification": event.classification, "review_status": event.review_status,
-              "review_note": event.review_note}
-    changes = payload.model_dump(exclude_none=True)
-    classification = changes.get("classification", event.classification)
-    review_status = changes.get("review_status", event.review_status)
-    if review_status == "reviewed" and classification == "needs_review":
-        raise HTTPException(status_code=422, detail="Classify the event before marking it reviewed")
-    for key, value in changes.items():
-        setattr(event, key, value)
-    event.reviewed_by_user_id = access.user.id if review_status == "reviewed" else None
-    event.reviewed_at = datetime.now(timezone.utc) if review_status == "reviewed" else None
-    record_audit(
-        db, organization_id=organization_id, actor_user_id=access.user.id,
-        action="blockchain_event.reviewed", entity_type="blockchain_event", entity_id=event.id,
-        details={"before": before, "changes": changes},
-    )
+    apply_review(db, event, payload, organization_id=organization_id, actor_user_id=access.user.id,
+                 entity_type="blockchain_event")
     db.commit()
     db.refresh(event)
     return event

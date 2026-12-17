@@ -374,7 +374,8 @@ class ImportRunRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
     organization_id: str
-    wallet_id: str
+    wallet_id: str | None
+    exchange_account_id: str | None
     source: str
     status: str
     requested_by_user_id: str | None
@@ -383,3 +384,46 @@ class ImportRunRead(BaseModel):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+
+
+class ExchangeAccountCreate(BaseModel):
+    exchange: Literal["coinbase", "binance", "kraken", "other"]
+    label: str = Field(min_length=1, max_length=120)
+
+
+class ExchangeAccountRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    organization_id: str
+    exchange: str
+    label: str
+    created_at: datetime
+
+
+class ExchangeEventRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    account_id: str
+    event_key: str
+    occurred_at: datetime
+    event_type: str
+    direction: str
+    asset: str
+    source_asset: str
+    amount: Decimal
+    price: Decimal | None
+    price_currency: str | None
+    fee_amount: Decimal | None
+    fee_asset: str | None
+    external_id: str | None
+    group_ref: str | None
+    source_type: str
+    description: str | None
+    classification: str
+    review_status: str
+    reviewed_by_user_id: str | None
+    reviewed_at: datetime | None
+    review_note: str | None
+    raw_record_id: str | None
+    import_run_id: str | None
+    imported_at: datetime
