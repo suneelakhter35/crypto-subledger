@@ -200,3 +200,16 @@ test('never flags official tokens, even when poisoners send them zero-value tran
   // A real USDC send that the wallet signed (0xa4) is not treated as spoofed.
   assert.equal(candidates.some(item => item.contract === USDC), false);
 });
+
+test('lists address-poisoning attempts with the planted look-alike address', () => {
+  const data = history();
+  const PLANTED = '0x2222222222222222222222222222222222229999';
+  data.tokentx.push({ hash: '0xf9', blockNumber: '120', timeStamp: '1700002000', from: WALLET, to: PLANTED, value: '0', tokenDecimal: '6', tokenSymbol: 'USDC', tokenName: 'USD Coin', contractAddress: USDC, logIndex: '9' });
+  const { poisoning, records } = ws.normalizeHistory(data, { address: WALLET, chainId: 1 });
+  const attempt = poisoning.find(item => item.hash === '0xf9');
+  assert.equal(attempt.counterparty, PLANTED);
+  assert.equal(attempt.direction, 'out');
+  assert.equal(attempt.official, true);
+  assert.equal(records.some(record => record.txHash === '0xf9'), false);
+  assert.ok(ws.isOfficialContract(1, '0x6c3ea9036406852006290770bedfcaba0e23a0e8'));
+});
