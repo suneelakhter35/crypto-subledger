@@ -19,7 +19,7 @@
 - [x] Period close controls and immutable audit-event history
 
 ## Milestone 2 — Import pipeline
-- [ ] CSV import framework
+- [x] CSV import framework (Coinbase, Binance statement and trades, Kraken ledger, generic)
 - [x] Raw source record storage (Etherscan)
 - [x] Canonical crypto event schema (classification set for blockchain events)
 - [x] Idempotency and deduplication

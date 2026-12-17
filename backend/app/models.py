@@ -237,11 +237,17 @@ class ImportRun(Base):
         CheckConstraint(
             "status IN ('queued', 'running', 'succeeded', 'failed')", name="ck_import_run_status"
         ),
+        CheckConstraint(
+            "(wallet_id IS NULL) <> (exchange_account_id IS NULL)", name="ck_import_run_one_target"
+        ),
         Index("ix_import_runs_wallet_status", "wallet_id", "status"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), nullable=False, index=True)
-    wallet_id: Mapped[str] = mapped_column(ForeignKey("blockchain_wallets.id"), nullable=False)
+    wallet_id: Mapped[str | None] = mapped_column(ForeignKey("blockchain_wallets.id"), nullable=True)
+    exchange_account_id: Mapped[str | None] = mapped_column(
+        ForeignKey("exchange_accounts.id"), nullable=True, index=True
+    )
     source: Mapped[str] = mapped_column(String(24), nullable=False)
     status: Mapped[str] = mapped_column(String(12), nullable=False, default="queued")
     requested_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
@@ -264,10 +270,20 @@ class RawSourceRecord(Base):
             "wallet_id", "source", "record_type", "external_key", "payload_sha256",
             name="uq_raw_record_version",
         ),
+        UniqueConstraint(
+            "exchange_account_id", "source", "record_type", "external_key", "payload_sha256",
+            name="uq_raw_record_exchange_version",
+        ),
+        CheckConstraint(
+            "(wallet_id IS NULL) <> (exchange_account_id IS NULL)", name="ck_raw_record_one_target"
+        ),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), nullable=False, index=True)
-    wallet_id: Mapped[str] = mapped_column(ForeignKey("blockchain_wallets.id"), nullable=False, index=True)
+    wallet_id: Mapped[str | None] = mapped_column(ForeignKey("blockchain_wallets.id"), nullable=True, index=True)
+    exchange_account_id: Mapped[str | None] = mapped_column(
+        ForeignKey("exchange_accounts.id"), nullable=True, index=True
+    )
     import_run_id: Mapped[str | None] = mapped_column(ForeignKey("import_runs.id"), index=True)
     source: Mapped[str] = mapped_column(String(24), nullable=False)
     record_type: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -275,3 +291,61 @@ class RawSourceRecord(Base):
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
     payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ExchangeAccount(Base):
+    """An exchange account whose history arrives as CSV exports."""
+
+    __tablename__ = "exchange_accounts"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "exchange", "label", name="uq_exchange_account_label"),
+        CheckConstraint(
+            "exchange IN ('coinbase', 'binance', 'kraken', 'other')", name="ck_exchange_account_exchange"
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), nullable=False, index=True)
+    exchange: Mapped[str] = mapped_column(String(16), nullable=False)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ExchangeEvent(Base):
+    """Canonical single-asset movement on an exchange account.
+
+    A trade row becomes several events (base leg, quote leg, fee) sharing `group_ref`.
+    """
+
+    __tablename__ = "exchange_events"
+    __table_args__ = (
+        UniqueConstraint("account_id", "event_key", name="uq_exchange_event_key"),
+        CheckConstraint("amount >= 0", name="ck_exchange_amount_nonnegative"),
+        CheckConstraint("direction IN ('in', 'out')", name="ck_exchange_direction"),
+        Index("ix_exchange_events_account_time", "account_id", "occurred_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), nullable=False, index=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("exchange_accounts.id"), nullable=False)
+    event_key: Mapped[str] = mapped_column(String(220), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    direction: Mapped[str] = mapped_column(String(3), nullable=False)
+    asset: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_asset: Mapped[str] = mapped_column(String(32), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(38, 24), nullable=False)
+    price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18))
+    price_currency: Mapped[str | None] = mapped_column(String(16))
+    fee_amount: Mapped[Decimal | None] = mapped_column(Numeric(38, 24))
+    fee_asset: Mapped[str | None] = mapped_column(String(32))
+    external_id: Mapped[str | None] = mapped_column(String(128))
+    group_ref: Mapped[str | None] = mapped_column(String(128), index=True)
+    source_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(500))
+    classification: Mapped[str] = mapped_column(String(32), default="needs_review", nullable=False)
+    review_status: Mapped[str] = mapped_column(String(24), default="unreviewed", nullable=False)
+    reviewed_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(String(500))
+    raw_record_id: Mapped[str | None] = mapped_column(ForeignKey("raw_source_records.id"))
+    import_run_id: Mapped[str | None] = mapped_column(ForeignKey("import_runs.id"), index=True)
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

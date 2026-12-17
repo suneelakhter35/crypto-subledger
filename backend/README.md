@@ -90,6 +90,7 @@ Accountants and above can read the log; viewers cannot.
 - Blockchain wallets, event import, Etherscan sync (`POST .../wallets/{id}/sync`,
   `GET .../import-runs`) and event review (`PATCH .../blockchain/events/{id}`):
   see `docs/BLOCKCHAIN_INGESTION.md`. Sync needs `ETHERSCAN_API_KEY` on the server.
+- Exchange accounts, CSV uploads and exchange event review: see `docs/EXCHANGE_CSV_IMPORT.md`.
 
 ## Upgrading an existing database
 Migration `0003_auth_tenant_isolation` adds users, memberships and tokens. Organizations
