@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -54,6 +54,7 @@ class JournalEntryCreate(BaseModel):
     entry_number: str = Field(min_length=1, max_length=40)
     description: str = Field(min_length=1, max_length=500)
     source_ref: str = Field(min_length=1, max_length=200)
+    entry_date: date | None = Field(default=None, description="Accounting date; defaults to today (UTC)")
     lines: list[JournalLineCreate] = Field(min_length=2)
 
 
@@ -74,6 +75,7 @@ class JournalEntryRead(BaseModel):
     description: str
     source_ref: str
     status: str
+    entry_date: date
     reversal_of_id: str | None
     created_at: datetime
     posted_at: datetime | None
@@ -199,3 +201,117 @@ class BlockchainBatchResult(BaseModel):
     inserted: int
     duplicates: int
     events: list[BlockchainEventRead]
+
+
+def _normalize_email(value: str) -> str:
+    value = value.strip().lower()
+    local, sep, domain = value.partition("@")
+    if not sep or not local or "." not in domain or " " in value or "@" in domain:
+        raise ValueError("Enter a valid email address")
+    return value
+
+
+Role = Literal["owner", "admin", "accountant", "viewer"]
+
+
+class UserCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=12, max_length=256)
+
+    @field_validator("email")
+    @classmethod
+    def email_valid(cls, value: str) -> str:
+        return _normalize_email(value)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=256)
+
+    @field_validator("email")
+    @classmethod
+    def email_lower(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class UserRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    email: str
+
+
+class TokenRead(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_at: datetime
+
+
+class OrganizationMembershipSummary(OrganizationRead):
+    role: Role
+
+
+class MembershipCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    role: Role
+
+    @field_validator("email")
+    @classmethod
+    def email_valid(cls, value: str) -> str:
+        return _normalize_email(value)
+
+
+class MembershipUpdate(BaseModel):
+    role: Role
+
+
+class MembershipRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    organization_id: str
+    user_id: str
+    role: str
+    email: str
+
+
+class ReversalRequest(BaseModel):
+    entry_date: date | None = Field(default=None, description="Reversal date; defaults to today (UTC)")
+
+
+class PeriodCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    start_date: date
+    end_date: date
+
+    @model_validator(mode="after")
+    def dates_ordered(self):
+        if self.start_date > self.end_date:
+            raise ValueError("start_date must be on or before end_date")
+        return self
+
+
+class PeriodReopen(BaseModel):
+    reason: str = Field(min_length=5, max_length=500)
+
+
+class PeriodRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    organization_id: str
+    name: str
+    start_date: date
+    end_date: date
+    status: str
+    closed_at: datetime | None
+    closed_by_user_id: str | None
+
+
+class AuditEventRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    organization_id: str
+    actor_user_id: str | None
+    action: str
+    entity_type: str
+    entity_id: str
+    details: dict
+    created_at: datetime

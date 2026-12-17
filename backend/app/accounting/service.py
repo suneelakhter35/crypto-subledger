@@ -1,12 +1,15 @@
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
-from app.models import Account, JournalEntry, JournalLine, Organization
+from app.accounting.periods import ensure_date_open, today_utc
+from app.audit import record
+from app.models import Account, JournalEntry, JournalLine, Organization, new_id
 from app.schemas import JournalEntryCreate
 
 
@@ -17,8 +20,12 @@ def get_organization(db: Session, organization_id: str) -> Organization:
     return organization
 
 
-def create_journal_entry(db: Session, organization_id: str, payload: JournalEntryCreate) -> JournalEntry:
+def create_journal_entry(
+    db: Session, organization_id: str, payload: JournalEntryCreate, actor_user_id: str | None = None
+) -> JournalEntry:
     get_organization(db, organization_id)
+    entry_date = payload.entry_date or today_utc()
+    ensure_date_open(db, organization_id, entry_date)
     account_ids = {line.account_id for line in payload.lines}
     accounts = db.scalars(
         select(Account).where(
@@ -31,11 +38,13 @@ def create_journal_entry(db: Session, organization_id: str, payload: JournalEntr
         raise HTTPException(status_code=422, detail="One or more accounts are missing, inactive, or outside this organization")
 
     entry = JournalEntry(
+        id=new_id(),
         organization_id=organization_id,
         entry_number=payload.entry_number,
         description=payload.description,
         source_ref=payload.source_ref,
         status="draft",
+        entry_date=entry_date,
         lines=[
             JournalLine(
                 account_id=line.account_id,
@@ -47,18 +56,26 @@ def create_journal_entry(db: Session, organization_id: str, payload: JournalEntr
         ],
     )
     db.add(entry)
+    record(
+        db, organization_id=organization_id, actor_user_id=actor_user_id,
+        action="journal_entry.created", entity_type="journal_entry", entity_id=entry.id,
+        details={"entry_number": entry.entry_number, "entry_date": entry_date,
+                 "line_count": len(entry.lines)},
+    )
     try:
         db.commit()
-    except Exception:
+    except IntegrityError:
         db.rollback()
-        raise
+        raise HTTPException(status_code=409, detail="Entry number already exists in this organization")
     return db.scalar(
         select(JournalEntry).options(joinedload(JournalEntry.lines))
         .where(JournalEntry.id == entry.id)
     )
 
 
-def post_journal_entry(db: Session, organization_id: str, entry_id: str) -> JournalEntry:
+def post_journal_entry(
+    db: Session, organization_id: str, entry_id: str, actor_user_id: str | None = None
+) -> JournalEntry:
     entry = db.scalar(
         select(JournalEntry)
         .where(JournalEntry.id == entry_id, JournalEntry.organization_id == organization_id)
@@ -68,6 +85,7 @@ def post_journal_entry(db: Session, organization_id: str, entry_id: str) -> Jour
         raise HTTPException(status_code=404, detail="Journal entry not found")
     if entry.status != "draft":
         raise HTTPException(status_code=409, detail="Only draft journal entries can be posted")
+    ensure_date_open(db, organization_id, entry.entry_date)
     totals: dict[str, dict[str, Decimal]] = defaultdict(lambda: {"debit": Decimal("0"), "credit": Decimal("0")})
     for line in entry.lines:
         totals[line.currency][line.side] += line.amount
@@ -75,12 +93,24 @@ def post_journal_entry(db: Session, organization_id: str, entry_id: str) -> Jour
         raise HTTPException(status_code=422, detail="Journal entry must balance debits and credits for each currency")
     entry.status = "posted"
     entry.posted_at = datetime.now(timezone.utc)
+    record(
+        db, organization_id=organization_id, actor_user_id=actor_user_id,
+        action="journal_entry.posted", entity_type="journal_entry", entity_id=entry.id,
+        details={"entry_number": entry.entry_number, "entry_date": entry.entry_date,
+                 "totals": {c: v["debit"] for c, v in totals.items()}},
+    )
     db.commit()
     db.refresh(entry)
     return entry
 
 
-def reverse_journal_entry(db: Session, organization_id: str, entry_id: str) -> JournalEntry:
+def reverse_journal_entry(
+    db: Session,
+    organization_id: str,
+    entry_id: str,
+    actor_user_id: str | None = None,
+    entry_date: date | None = None,
+) -> JournalEntry:
     original = db.scalar(
         select(JournalEntry).options(joinedload(JournalEntry.lines))
         .where(JournalEntry.id == entry_id, JournalEntry.organization_id == organization_id)
@@ -92,13 +122,17 @@ def reverse_journal_entry(db: Session, organization_id: str, entry_id: str) -> J
     existing = db.scalar(select(JournalEntry).where(JournalEntry.reversal_of_id == original.id))
     if existing:
         raise HTTPException(status_code=409, detail="Journal entry already has a reversal")
+    reversal_date = entry_date or today_utc()
+    ensure_date_open(db, organization_id, reversal_date)
 
     reversal = JournalEntry(
+        id=new_id(),
         organization_id=organization_id,
         entry_number=f"REV-{original.entry_number}",
         description=f"Reversal: {original.description}",
         source_ref=f"reversal:{original.source_ref}",
         status="posted",
+        entry_date=reversal_date,
         reversal_of_id=original.id,
         posted_at=datetime.now(timezone.utc),
         lines=[
@@ -112,6 +146,12 @@ def reverse_journal_entry(db: Session, organization_id: str, entry_id: str) -> J
         ],
     )
     db.add(reversal)
+    record(
+        db, organization_id=organization_id, actor_user_id=actor_user_id,
+        action="journal_entry.reversed", entity_type="journal_entry", entity_id=original.id,
+        details={"reversal_id": reversal.id, "entry_number": original.entry_number,
+                 "reversal_date": reversal_date},
+    )
     try:
         db.commit()
     except Exception:

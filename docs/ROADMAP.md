@@ -15,8 +15,8 @@
 - [x] Journal entry and line persistence
 - [x] Balanced posting validation and reversal workflow
 - [x] Trial balance endpoint and API tests
-- [ ] Authentication, authorization, and hardened tenant isolation
-- [ ] Period close controls and immutable audit-event history
+- [x] Authentication, authorization, and hardened tenant isolation
+- [x] Period close controls and immutable audit-event history
 
 ## Milestone 2 — Import pipeline
 - [ ] CSV import framework

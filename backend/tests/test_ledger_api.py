@@ -1,39 +1,3 @@
-import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
-
-from app.db import Base, get_db
-from app.main import app
-from app import models  # noqa: F401
-
-engine = create_engine(
-    "sqlite://",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
-TestingSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
-
-
-@pytest.fixture()
-def client():
-    Base.metadata.create_all(engine)
-
-    def override_get_db():
-        db = TestingSession()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as test_client:
-        yield test_client
-    app.dependency_overrides.clear()
-    Base.metadata.drop_all(engine)
-
-
 def setup_org_and_accounts(client):
     org = client.post("/organizations", json={"name": "Demo Books", "functional_currency": "USD"}).json()
     cash = client.post(f"/organizations/{org['id']}/accounts", json={
