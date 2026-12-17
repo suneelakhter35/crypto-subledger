@@ -5,9 +5,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.accounting.service import get_organization
+from app.audit import record as record_audit
+from app.auth.dependencies import OrgAccountant, OrgViewer
 from app.db import get_db
-from app.models import BlockchainTransaction, BlockchainWallet
+from app.models import BlockchainTransaction, BlockchainWallet, new_id
 from app.schemas import (
     BlockchainBatchCreate, BlockchainBatchResult, BlockchainEventRead,
     WalletCreate, WalletRead,
@@ -17,10 +18,16 @@ router = APIRouter(prefix="/organizations/{organization_id}/blockchain", tags=["
 
 
 @router.post("/wallets", response_model=WalletRead, status_code=status.HTTP_201_CREATED)
-def add_wallet(organization_id: str, payload: WalletCreate, db: Session = Depends(get_db)):
-    get_organization(db, organization_id)
-    wallet = BlockchainWallet(organization_id=organization_id, **payload.model_dump())
+def add_wallet(
+    organization_id: str, payload: WalletCreate, access: OrgAccountant, db: Session = Depends(get_db)
+):
+    wallet = BlockchainWallet(id=new_id(), organization_id=organization_id, **payload.model_dump())
     db.add(wallet)
+    record_audit(
+        db, organization_id=organization_id, actor_user_id=access.user.id,
+        action="wallet.added", entity_type="wallet", entity_id=wallet.id,
+        details=payload.model_dump(),
+    )
     try:
         db.commit()
     except IntegrityError:
@@ -31,8 +38,7 @@ def add_wallet(organization_id: str, payload: WalletCreate, db: Session = Depend
 
 
 @router.get("/wallets", response_model=list[WalletRead])
-def list_wallets(organization_id: str, db: Session = Depends(get_db)):
-    get_organization(db, organization_id)
+def list_wallets(organization_id: str, _: OrgViewer, db: Session = Depends(get_db)):
     return db.scalars(
         select(BlockchainWallet)
         .where(BlockchainWallet.organization_id == organization_id)
@@ -41,8 +47,13 @@ def list_wallets(organization_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/wallets/{wallet_id}/events", response_model=BlockchainBatchResult)
-def import_events(organization_id: str, wallet_id: str, payload: BlockchainBatchCreate, db: Session = Depends(get_db)):
-    get_organization(db, organization_id)
+def import_events(
+    organization_id: str,
+    wallet_id: str,
+    payload: BlockchainBatchCreate,
+    access: OrgAccountant,
+    db: Session = Depends(get_db),
+):
     wallet = db.scalar(
         select(BlockchainWallet).where(
             BlockchainWallet.id == wallet_id,
@@ -100,6 +111,14 @@ def import_events(organization_id: str, wallet_id: str, payload: BlockchainBatch
         created.append(record)
         inserted += 1
 
+    if inserted:
+        record_audit(
+            db, organization_id=organization_id, actor_user_id=access.user.id,
+            action="wallet.events_imported", entity_type="wallet", entity_id=wallet.id,
+            details={"source": payload.source, "received": len(payload.events),
+                     "inserted": inserted, "duplicates": duplicates},
+        )
+
     try:
         db.commit()
     except IntegrityError:
@@ -126,9 +145,10 @@ def list_events(
     wallet_id: str,
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
+    *,
+    _: OrgViewer,
     db: Session = Depends(get_db),
 ):
-    get_organization(db, organization_id)
     wallet = db.scalar(
         select(BlockchainWallet).where(
             BlockchainWallet.id == wallet_id,
