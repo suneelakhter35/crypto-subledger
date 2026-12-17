@@ -26,16 +26,30 @@ PUBLIC WALLET SYNC
 2. Open Import / Export, choose an EVM network, and enter your public EVM address and API key.
 3. Click Sync selected EVM wallet and review imported records.
 
-EVM history is read from the Etherscan API V2 endpoint for Ethereum, Base, Arbitrum One, Optimism, Polygon PoS, BNB Smart Chain, or Avalanche C-Chain. It requests normal transactions, internal transactions and ERC-20 transfer events. API rate limits apply.
-Bitcoin sync uses public address history from mempool.space and stops at 1,000 transactions. Solana sync uses the public mainnet RPC and checks up to the latest 100 confirmed transactions. RPC availability, provider rate limits, and incomplete history may apply. SPL token assets are labeled by mint address.
+EVM history is read from the Etherscan API V2 endpoint for Ethereum, Base, Arbitrum One, Optimism, Polygon PoS, BNB Smart Chain, or Avalanche C-Chain. It paginates through normal transactions, internal transactions and ERC-20 transfer events until the provider returns no more records. No token ticker or contract is needed to sync ERC-20 activity. API rate limits and provider availability apply.
+Wallet source counts distinguish normal transaction hashes from internal transfers and ERC-20 events. The total imported records can exceed the block explorer's normal-transaction count because a single on-chain transaction may contain multiple transfer events.
+Bitcoin sync uses public address history from mempool.space and stops at 1,000 transactions. Solana sync paginates confirmed signatures returned by the public mainnet RPC and loads available transaction details; RPC retention, availability and rate limits may prevent older history from being returned. SPL token assets are labeled by mint address.
 For all syncs, use public addresses only. No wallet signing or private-key operations are performed.
 
+TRANSACTION FILTERS
+In Transactions, use Wallet address to filter records by the saved wallet, sender, or recipient address. Full or partial, case-insensitive matches combine with the other filters.
+
+WALLET BALANCE CHECK
+1. In Wallets, add a profile with a wallet name, network, and public address. The token ticker is optional and defaults to the network's native coin.
+2. To check a specific ERC-20 or Solana token balance, add its contract or mint and ticker. For EVM tokens, enter the contract's decimals; native-token profiles do not use this value. This balance-check profile is separate from wallet sync, which imports all available EVM token activity without requiring a ticker.
+3. Check software balance to recalculate the balance from matching imported activity saved in this browser.
+4. Check API to read one public-network balance, or select Refresh all on Overview to check every saved wallet profile in one batch. The latest successful balance and check time are saved with the wallet profile and shown on Overview. EVM checks request a newly rotated Etherscan API key; for a batch, enter it once. The key is used only for the requests and is never saved. Bitcoin and Solana checks use public APIs without a key.
+5. Compare the results, keeping in mind that incomplete imported history can make the software balance differ from the live balance.
+Overview shows the balance difference as on-chain minus software. Variance is the signed difference divided by the absolute software balance; it is unavailable when there is no matching imported activity or the software balance is zero.
+Wallet profiles and their latest balance snapshots are saved in the local workspace backup. API keys are never saved. Never enter private keys or seed phrases.
+Deleting a wallet offers three choices: delete the profile only, delete the profile and its transactions for that address/network, or cancel. Posted ledger entries for deleted transactions are reversed for audit.
+
 HISTORICAL PRICES
-1. Open Pricing and fetch missing historical prices after importing or syncing.
-2. The app requests CoinGecko daily historical snapshots for the configured asset ID and reporting currency.
-3. Current prices are fetched on demand for estimated net holdings. CoinGecko ID mappings can be reviewed and customized in Pricing.
-4. Historical endpoints may require a Demo API key and are subject to API-plan limits. The optional key is used for that request only.
-5. Tickers can be ambiguous and historical snapshots are at 00:00 UTC. Confirm each ID and price before using summaries or tax calculations.
+1. Missing transaction prices are fetched automatically after a successful CSV import or wallet sync. Open Pricing to retry missing prices or refresh current holding values.
+2. Historical prices use Binance public Spot API daily candles; live prices use Binance public ticker data. No Binance API key is requested or stored.
+3. Configure exact-asset-ticker=BINANCE_SYMBOL mappings in Pricing when an asset ticker differs from Binance's base-asset symbol. Verify ERC-20 contracts before mapping; Unicode lookalike tickers are never assumed to represent the similarly named asset. SPL mint IDs can be mapped after identifying the token.
+4. USD prices use USDT/USDC markets and treat those stablecoins as USD. Other reporting currencies use a direct pair or convert through available USDT spot markets; the app does not label USDT as another fiat currency.
+5. Unsupported pairs, missing historical candles, or network/API failures are shown in the import or Pricing status. Imports remain saved if automatic pricing is unavailable. Verify every fetched price before accounting or tax use.
 
 US TAX WORKPAPER
 1. In Settings, set Tax jurisdiction to US, USA, or United States, and set reporting currency to USD.
@@ -48,13 +62,13 @@ The workpaper estimates short- and long-term results from the transaction histor
 SECURITY
 - Only enter public wallet addresses and API keys for the named data providers.
 - Never enter a wallet seed phrase, private key or exchange password.
-- Etherscan and CoinGecko API keys are not written to this app's localStorage. They are cleared from their forms after use, but remain visible to the browser while the page is open; use this local prototype only on a trusted PC.
+- Etherscan API keys are not written to this app's localStorage. They are cleared from their form after use, but remain visible to the browser while the page is open; use this local prototype only on a trusted PC. Binance market pricing uses public endpoints and needs no API key.
 - Do not publish your API key or commit it to GitHub.
 
 DATA / ACCOUNTING LIMITATIONS
 - Imported transactions are stored in this browser's localStorage.
 - Imports are deduplicated by transaction/source identifiers where available.
-- Imported transaction values may be missing or denominated in a quote currency other than the reporting currency. CoinGecko pricing is on-demand; review every imported and fetched value before financial or tax use.
+- Imported transaction values may be missing or denominated in a quote currency other than the reporting currency. Binance pricing runs automatically for missing prices after import/sync; review every imported and fetched value before financial or tax use.
 - EVM sync imports native, internal, and ERC-20 activity. Bitcoin sync summarizes address-level net movements. Solana sync checks recent native and SPL balance changes; token symbols, swaps, NFTs, DeFi activity, bridge matching, and full semantic decoding are not implemented.
 - Exchange CSV layouts vary by export. Imported trade/conversion legs are not automatically paired, and CSV imports do not replace reconciliation against the exchange's official account statement.
 - Crypto Tax matches explicitly recorded Sell transactions to Buy, Reward and Deposit lots using the selected method. Deposits have unknown basis unless entered as a Buy or Reward or matched to a qualifying wallet transfer. Same-hash transfers between recorded accounts can carry lots forward; unmatched withdrawals/transfers and crypto-paid fee dispositions need review.
