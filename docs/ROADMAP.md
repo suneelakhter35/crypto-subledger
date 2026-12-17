@@ -23,7 +23,7 @@
 - [x] Raw source record storage (Etherscan)
 - [x] Canonical crypto event schema (classification set for blockchain events)
 - [x] Idempotency and deduplication
-- [ ] Import review interface (API done: classify and mark reviewed; UI pending)
+- [x] Import review interface (sign-in, sources with sync and CSV upload, review queue)
 - [x] Server-side Etherscan sync with resumable block cursors
 
 ## Milestone 3 — Valuation and reconciliation

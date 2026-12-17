@@ -29,6 +29,8 @@ services:
       redis: {condition: service_started}
   web:
     build: ./frontend
+    environment:
+      API_URL: http://api:8000
     ports: ["3000:3000"]
     depends_on: [api]
 volumes:
