@@ -213,3 +213,61 @@ test('lists address-poisoning attempts with the planted look-alike address', () 
   assert.equal(records.some(record => record.txHash === '0xf9'), false);
   assert.ok(ws.isOfficialContract(1, '0x6c3ea9036406852006290770bedfcaba0e23a0e8'));
 });
+
+const H = n => '0x' + String(n).repeat(64).slice(0, 64);
+const TX_CSV = [
+  '"Transaction Hash","Blockno","UnixTimestamp","DateTime (UTC)","From","To","ContractAddress","Value_IN(ETH)","Value_OUT(ETH)","CurrentValue @ $3,100/Eth","TxnFee(ETH)","TxnFee(USD)","Historical $Price/Eth","Status","ErrCode","Method"',
+  `"${H(1)}","100","1700000000","2023-11-14 22:13:20","${OTHER}","${WALLET}","","1.5","0","4650","0.00042","1.3","3100","","","Transfer"`,
+  `"${H(2)}","101","1700000100","2023-11-14 22:15:00","${WALLET}","${OTHER}","","0","0.25","775","0.000525","1.6","3100","","","Transfer"`,
+  `"${H(3)}","102","1700000200","2023-11-14 22:16:40","${WALLET}","${USDC}","","0","0","0","0.0011","3.4","3100","Error(0)","execution reverted","Transfer"`
+].join('\n');
+const INTERNAL_CSV = [
+  '"Txhash","Blockno","UnixTimestamp","DateTime (UTC)","ParentTxFrom","ParentTxTo","ParentTxETH_Value","From","TxTo","ContractAddress","Value_IN(ETH)","Value_OUT(ETH)","CurrentValue @ $3,100/Eth","Historical $Price/Eth","Status","ErrCode","Type"',
+  `"${H(4)}","103","1700000300","2023-11-14 22:18:20","${WALLET}","${OTHER}","0","${OTHER}","${WALLET}","","0.1","0","310","3100","0","","call"`
+].join('\n');
+const TOKEN_CSV = [
+  '"Transaction Hash","Blockno","UnixTimestamp","DateTime (UTC)","From","To","TokenValue","USDValueDayOfTx","ContractAddress","TokenName","TokenSymbol"',
+  `"${H(5)}","104","1700000400","2023-11-14 22:20:00","${OTHER}","${WALLET}","1,250.5","$1,250.50","${USDC}","USD Coin","USDC"`,
+  `"${H(5)}","104","1700000400","2023-11-14 22:20:00","${OTHER}","${WALLET}","2","$2.00","${USDC}","USD Coin","USDC"`,
+  `"${H(6)}","105","1700000500","2023-11-14 22:21:40","${WALLET}","${OTHER}","0","$0.00","${USDC}","USD Coin","USDC"`
+].join('\n');
+
+test('reads Etherscan CSV exports and books them like an API sync', () => {
+  const files = [TX_CSV, INTERNAL_CSV, TOKEN_CSV].map(ws.parseExplorerCsv);
+  assert.deepEqual(files.map(file => file.kind), ['txlist', 'txlistinternal', 'tokentx']);
+  assert.equal(files[0].nativeSymbol, 'ETH');
+  assert.equal(ws.guessCsvWallet(files), WALLET);
+  const { records, stats, poisoning } = ws.normalizeHistory(ws.csvDatasets(files), { address: WALLET, chainId: 1 });
+  const by = hash => records.filter(record => record.txHash === hash);
+  assert.equal(by(H(1))[0].type, 'Deposit');
+  assert.equal(by(H(1))[0].qty, 1.5);
+  assert.equal(by(H(1))[0].fee, 0, 'the sender pays gas, not the receiver');
+  assert.equal(by(H(2))[0].type, 'Withdrawal');
+  assert.equal(by(H(2))[0].fee, 0.000525);
+  assert.deepEqual(by(H(3)).map(record => [record.type, record.qty]), [['Fee', 0.0011]], 'failed: gas only');
+  assert.equal(stats.failed, 1);
+  assert.equal(by(H(4))[0].type, 'Deposit');
+  assert.equal(by(H(4))[0].qty, 0.1);
+  assert.deepEqual(by(H(5)).map(record => record.qty).sort(), [1250.5, 2], 'two transfers in one transaction both kept; thousands comma read');
+  assert.equal(poisoning.length, 1);
+  assert.equal(stats.zeroValue, 1);
+});
+
+test('matches CSV records to API records of the same movement', () => {
+  const csv = ws.normalizeHistory(ws.csvDatasets([ws.parseExplorerCsv(TOKEN_CSV)]), { address: WALLET, chainId: 1 }).records;
+  const api = ws.normalizeHistory({ tokentx: [
+    { hash: H(5), blockNumber: '104', timeStamp: '1700000400', from: OTHER, to: WALLET, value: '1250500000', tokenDecimal: '6', tokenSymbol: 'USDC', tokenName: 'USD Coin', contractAddress: USDC, logIndex: '17' },
+    { hash: H(5), blockNumber: '104', timeStamp: '1700000400', from: OTHER, to: WALLET, value: '2000000', tokenDecimal: '6', tokenSymbol: 'USDC', tokenName: 'USD Coin', contractAddress: USDC, logIndex: '18' }
+  ] }, { address: WALLET, chainId: 1 }).records;
+  assert.notDeepEqual(csv.map(r => r.sourceKey).sort(), api.map(r => r.sourceKey).sort());
+  assert.deepEqual(csv.map(ws.movementKey).sort(), api.map(ws.movementKey).sort());
+});
+
+test('detects BscScan files and rejects files that are not explorer exports', () => {
+  const bsc = ws.parseExplorerCsv(TX_CSV.replace(/\(ETH\)/g, '(BNB)'));
+  assert.equal(bsc.kind, 'txlist');
+  assert.equal(bsc.nativeSymbol, 'BNB');
+  assert.equal(ws.parseExplorerCsv('Date,Asset,Amount\n2024-01-01,BTC,1').kind, null);
+  assert.equal(ws.unitsToBase('0.000000000000000001', 18), '1');
+  assert.equal(ws.unitsToBase('1,000', 18), '1000000000000000000000');
+});

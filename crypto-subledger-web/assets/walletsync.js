@@ -668,11 +668,153 @@
     return results.sort((a, b) => (a.verdict === b.verdict ? 0 : a.verdict === 'likely' ? -1 : 1) || a.symbol.localeCompare(b.symbol));
   }
 
+  // ---- Block-explorer CSV exports (Etherscan, BscScan, Basescan, Arbiscan, Polygonscan, Snowscan) ----
+  // Each export tab (Transactions, Internal Txns, Token Transfers, NFT Transfers) is a separate file.
+  // Rows are mapped to the same shape as the API so normalizeHistory books them identically.
+  const CSV_KINDS = {
+    txlist: 'Transactions', txlistinternal: 'Internal transactions', tokentx: 'Token transfers (ERC-20)',
+    tokennfttx: 'NFT transfers (ERC-721)', token1155tx: 'NFT transfers (ERC-1155)'
+  };
+  function csvHeaderKey(header) { return String(header || '').trim().toLowerCase().replace(/[^a-z0-9]/g, ''); }
+  function parseCsvTable(text) {
+    const rows = []; let row = [], cell = '', quoted = false;
+    const src = String(text || '').replace(/^\uFEFF/, '');
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i], n = src[i + 1];
+      if (c === '"' && quoted && n === '"') { cell += '"'; i++; }
+      else if (c === '"') quoted = !quoted;
+      else if (c === ',' && !quoted) { row.push(cell); cell = ''; }
+      else if ((c === '\n' || c === '\r') && !quoted) { if (c === '\r' && n === '\n') i++; row.push(cell); if (row.some(x => x.trim())) rows.push(row); row = []; cell = ''; }
+      else cell += c;
+    }
+    row.push(cell); if (row.some(x => x.trim())) rows.push(row);
+    if (!rows.length) return { headers: [], rows: [] };
+    const headers = rows.shift().map(csvHeaderKey);
+    return { headers, rows: rows.map(r => Object.fromEntries(headers.map((h, i) => [h, String(r[i] ?? '').trim()]))) };
+  }
+  // "1,234.5" -> { digits: '12345', decimals: 1 }. Handles scientific notation and thousands commas.
+  function decimalToUnits(text) {
+    let s = String(text ?? '').replace(/[,\s"]/g, '');
+    if (!s) return { digits: '0', decimals: 0 };
+    if (/e/i.test(s)) { const n = Number(s); if (!Number.isFinite(n)) throw Error('Invalid amount'); s = n.toFixed(20); }
+    if (s.startsWith('-')) s = s.slice(1);
+    if (!/^\d*\.?\d*$/.test(s) || s === '.') throw Error('Invalid amount');
+    let [whole, frac = ''] = s.split('.');
+    frac = frac.replace(/0+$/, '');
+    const digits = ((whole || '0') + frac).replace(/^0+(?=\d)/, '');
+    return { digits: digits || '0', decimals: frac.length };
+  }
+  function unitsToBase(text, places) {
+    const { digits, decimals } = decimalToUnits(text);
+    if (decimals > places) {
+      const cut = digits.slice(0, digits.length - (decimals - places));
+      return cut.replace(/^0+(?=\d)/, '') || '0';
+    }
+    return (digits + '0'.repeat(places - decimals)).replace(/^0+(?=\d)/, '') || '0';
+  }
+  function csvTimestamp(row) {
+    const unix = row.unixtimestamp || row.timestamp || row.timestampunix;
+    if (/^\d{9,13}$/.test(unix || '')) return String(unix.length === 13 ? Math.floor(Number(unix) / 1000) : Number(unix));
+    const text = row.datetimeutc || row.datetime || row.date || '';
+    const ms = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(text) ? text : text.replace(' ', 'T') + 'Z');
+    return Number.isFinite(ms) ? String(Math.floor(ms / 1000)) : '';
+  }
+  function csvField(row, names) { for (const name of names) if (row[name] !== undefined && row[name] !== '') return row[name]; return ''; }
+  function detectExplorerCsv(headers) {
+    const has = name => headers.includes(name);
+    const valueIn = headers.find(h => /^valuein/.test(h));
+    const hasHash = ['txhash', 'transactionhash', 'hash'].some(has);
+    if (!hasHash) return null;
+    if (valueIn && (has('parenttxfrom') || has('txto') || has('parenttxto'))) return 'txlistinternal';
+    if (valueIn) return 'txlist';
+    const hasTokenId = ['tokenid', 'tokenidnumber', 'nfttokenid'].some(has);
+    const hasQty = ['tokenvalue', 'quantity', 'value', 'tokenquantity', 'amount'].some(has);
+    if (hasTokenId) return hasQty ? 'token1155tx' : 'tokennfttx';
+    if (hasQty && (has('tokensymbol') || has('contractaddress') || has('tokenname'))) return 'tokentx';
+    return null;
+  }
+  function csvNativeSymbol(headers) {
+    const header = headers.find(h => /^valuein/.test(h));
+    return header ? header.replace(/^valuein/, '').toUpperCase() : '';
+  }
+  function csvFailed(row) {
+    const status = String(row.status || '').toLowerCase();
+    return /error|fail|revert/.test(status) || Boolean(row.errcode);
+  }
+  // Parse one explorer CSV file into API-shaped rows.
+  function parseExplorerCsv(text) {
+    const { headers, rows } = parseCsvTable(text);
+    const kind = detectExplorerCsv(headers);
+    if (!kind) return { kind: null, label: 'Not a block-explorer export', rows: [], nativeSymbol: '', headers };
+    const nativeSymbol = csvNativeSymbol(headers);
+    const sym = nativeSymbol.toLowerCase();
+    const out = [];
+    const seen = {};
+    let invalid = 0;
+    for (const row of rows) {
+      const hash = lower(csvField(row, ['txhash', 'transactionhash', 'hash']));
+      if (!/^0x[0-9a-f]{64}$/.test(hash)) { invalid++; continue; }
+      const base = { hash, blockNumber: csvField(row, ['blockno', 'blocknumber', 'block']), timeStamp: csvTimestamp(row) };
+      try {
+        if (kind === 'txlist' || kind === 'txlistinternal') {
+          const valueText = Number(String(row['valuein' + sym] || '0').replace(/,/g, '')) ? row['valuein' + sym] : (row['valueout' + sym] || '0');
+          const from = lower(csvField(row, ['from', 'fromaddress']));
+          const to = lower(kind === 'txlistinternal' ? csvField(row, ['txto', 'to', 'toaddress']) : csvField(row, ['to', 'toaddress']));
+          const item = { ...base, from, to, value: unitsToBase(valueText, 18), isError: csvFailed(row) ? '1' : '0', contractAddress: lower(row.contractaddress || '') };
+          if (kind === 'txlist') {
+            item.gasUsed = unitsToBase(csvField(row, ['txnfee' + sym, 'txnfee', 'transactionfee', 'fee']) || '0', 18);
+            item.gasPrice = '1';
+            item.functionName = row.method || '';
+          }
+          out.push(item);
+        } else {
+          const contract = lower(csvField(row, ['contractaddress', 'tokencontractaddress', 'tokenaddress']));
+          const counter = `${hash}:${contract}`;
+          seen[counter] = (seen[counter] || 0) + 1;
+          const item = {
+            ...base, from: lower(csvField(row, ['from', 'fromaddress'])), to: lower(csvField(row, ['to', 'toaddress'])),
+            contractAddress: contract, tokenName: row.tokenname || '', tokenSymbol: row.tokensymbol || '',
+            logIndex: `csv${seen[counter]}`
+          };
+          if (kind === 'tokentx') {
+            const units = decimalToUnits(csvField(row, ['tokenvalue', 'quantity', 'value', 'tokenquantity', 'amount']));
+            item.value = units.digits; item.tokenDecimal = String(units.decimals);
+          } else {
+            item.tokenID = csvField(row, ['tokenid', 'tokenidnumber', 'nfttokenid']);
+            if (kind === 'token1155tx') item.tokenValue = String(Number(csvField(row, ['tokenvalue', 'quantity', 'value', 'tokenquantity', 'amount']).replace(/,/g, '')) || 0);
+          }
+          out.push(item);
+        }
+      } catch { invalid++; }
+    }
+    return { kind, label: CSV_KINDS[kind], rows: out, nativeSymbol, invalid, headers };
+  }
+  // The wallet is the address that appears in (nearly) every row.
+  function guessCsvWallet(parsedFiles) {
+    const counts = {}; let total = 0;
+    for (const file of parsedFiles) for (const row of file.rows || []) {
+      total++;
+      for (const address of new Set([row.from, row.to])) if (/^0x[0-9a-f]{40}$/.test(address || '')) counts[address] = (counts[address] || 0) + 1;
+    }
+    const [address, count] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0] || [];
+    return address && count >= total * 0.6 ? address : '';
+  }
+  function csvDatasets(parsedFiles) {
+    const datasets = { txlist: [], txlistinternal: [], tokentx: [], tokennfttx: [], token1155tx: [] };
+    for (const file of parsedFiles) if (file.kind) datasets[file.kind].push(...file.rows);
+    return datasets;
+  }
+  // A movement matched across sources (CSV export vs API sync), ignoring event ids that CSV files lack.
+  function movementKey(record) {
+    return [lower(record.txHash), lower(record.tokenContract || record.asset), record.type, record.eventKind || '', record.qtyExact ?? record.qty, record.tokenId ?? ''].join('|');
+  }
+
   return {
     NETWORKS, KNOWN_TOKENS, DATASETS,
     networkByChain, parseAddressInput, toDecimalString, friendlyError,
     callEtherscan, fetchDataset, fetchHistory, normalizeHistory,
     softwareBalances, compareBalances, diagnose, projectAfterFixes, residualCauses,
-    fakeTokenCandidates, isOfficialContract, walletSentHashes, assetKey, belongsToWallet
+    fakeTokenCandidates, isOfficialContract, walletSentHashes, assetKey, belongsToWallet,
+    CSV_KINDS, parseExplorerCsv, detectExplorerCsv, decimalToUnits, unitsToBase, guessCsvWallet, csvDatasets, movementKey
   };
 });
