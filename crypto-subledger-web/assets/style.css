@@ -2015,3 +2015,15 @@ td .table-actions .btn { white-space: nowrap; }
 .link-button { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-decoration: underline; cursor: pointer; }
 .link-button:hover { color: var(--negative); }
 @media (max-width: 640px) { .explorer-csv-files li { grid-template-columns: 1fr auto auto; } }
+
+/* CSV import: which wallet the files go into */
+.csv-wallet-pick { margin: 4px 0 8px; }
+.csv-wallet-pick > .field { margin-bottom: 4px; }
+.csv-wallet-overview { margin: 0 0 8px; }
+.csv-new-wallet { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr); gap: 8px; }
+.csv-new-wallet .field { margin: 0; }
+.csv-wallet-chosen { display: flex; flex-wrap: wrap; gap: 8px 28px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+.csv-wallet-chosen span { display: grid; gap: 2px; min-width: 0; }
+.csv-wallet-chosen small { color: var(--muted); font-size: 11px; }
+.csv-wallet-chosen b { font-weight: 500; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .csv-new-wallet { grid-template-columns: 1fr; } }

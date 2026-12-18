@@ -1055,60 +1055,118 @@ async function previewExplorerCsv(){
   if(input)input.value='';
   checkExplorerCsvFiles();
 }
-// The wallet being imported: the address typed in the box, otherwise the wallet most of the files belong to.
-function explorerCsvTarget(){
-  const typed=(document.getElementById('explorerCsvWallet')?.value||'').trim().toLowerCase();
-  if(/^0x[a-f0-9]{40}$/.test(typed))return typed;
+// ---- Which wallet the CSV files go into: one of the saved wallets, or a new one ----
+// Saved wallets that a block-explorer export can belong to (EVM network coin profiles).
+function csvEvmWallets(){
+  return db.wallets.filter(wallet=>!wallet.tokenAddress&&WalletSync.NETWORKS.some(network=>network.id===wallet.network)&&/^0x[a-fA-F0-9]{40}$/.test(wallet.address||''));
+}
+function csvWalletNetwork(wallet){return WalletSync.NETWORKS.find(network=>network.id===wallet.network)}
+function csvWalletTxCount(wallet){const account=`${wallet.network}:${String(wallet.address).toLowerCase()}`;return db.transactions.filter(tx=>tx.accountId===account).length}
+function csvSelectedWallet(){
+  const target=explorerCsvState.target;
+  return target&&target!=='new'?csvEvmWallets().find(wallet=>String(wallet.id)===String(target))||null:null;
+}
+// The wallet most of the chosen files belong to.
+function csvFilesWallet(){
   const weight={};
   for(const file of explorerCsvState.files)if(file.kind&&file.wallet)weight[file.wallet]=(weight[file.wallet]||0)+Math.max(1,file.rows.length);
   return Object.entries(weight).sort((a,b)=>b[1]-a[1])[0]?.[0]||'';
 }
+// The address the files are imported for: the chosen wallet's, or the new wallet's.
+function explorerCsvTarget(){
+  const chosen=csvSelectedWallet();
+  if(chosen)return chosen.address.toLowerCase();
+  const typed=String(explorerCsvState.wallet||'').trim().toLowerCase();
+  return /^0x[a-f0-9]{40}$/.test(typed)?typed:csvFilesWallet();
+}
+// Until the person picks a wallet themselves, follow the files: their saved wallet if there is one, else a new wallet.
+function autoPickCsvWallet(){
+  if(explorerCsvState.locked||!explorerCsvState.files.length)return false;
+  const address=csvFilesWallet();if(!address)return false;
+  const symbol=explorerCsvState.files.filter(file=>file.kind&&file.wallet===address).map(file=>file.nativeSymbol).find(Boolean);
+  const chainId=symbol&&csvNetworkBySymbol[symbol]?csvNetworkBySymbol[symbol]:1;
+  const matches=csvEvmWallets().filter(wallet=>wallet.address.toLowerCase()===address);
+  const match=matches.find(wallet=>csvWalletNetwork(wallet)?.chainId===chainId)||matches[0];
+  const before=JSON.stringify([explorerCsvState.target,explorerCsvState.wallet,explorerCsvState.chainId]);
+  if(match){explorerCsvState.target=String(match.id)}
+  else{explorerCsvState.target='new';explorerCsvState.wallet=address;explorerCsvState.chainId=String(chainId)}
+  return before!==JSON.stringify([explorerCsvState.target,explorerCsvState.wallet,explorerCsvState.chainId]);
+}
+function csvWalletPickHtml(){
+  const wallets=csvEvmWallets();
+  if(explorerCsvState.target===undefined)explorerCsvState.target=wallets.length?String(wallets[0].id):'new';
+  const chosen=csvSelectedWallet();
+  if(!chosen)explorerCsvState.target='new';
+  const options=wallets.map(wallet=>{const network=csvWalletNetwork(wallet),count=csvWalletTxCount(wallet);return `<option value="${wallet.id}" ${chosen&&chosen.id===wallet.id?'selected':''}>${esc(wallet.name||'Unnamed wallet')} · ${esc(shortAddress(wallet.address))} · ${esc(network.name)} · ${count} transaction${count===1?'':'s'}</option>`}).join('');
+  const networkOptions=WalletSync.NETWORKS.map(network=>`<option value="${network.chainId}" ${String(network.chainId)===String(explorerCsvState.chainId||1)?'selected':''}>${esc(network.name)}</option>`).join('');
+  const overview=wallets.length?`You have <b>${wallets.length} wallet${wallets.length===1?'':'s'}</b>: ${wallets.map(wallet=>esc(wallet.name||shortAddress(wallet.address))).join(', ')}.`:'You have no wallets yet: create one for these files.';
+  const details=chosen
+    ?`<div class="csv-wallet-chosen"><span><small>Address</small><b>${esc(chosen.address)}</b></span><span><small>Network</small><b>${esc(csvWalletNetwork(chosen).name)}</b></span></div>`
+    :`<div class="csv-new-wallet"><div class="field"><label for="explorerCsvName">New wallet name</label><input id="explorerCsvName" placeholder="e.g. Main wallet, Trading, Cold storage" autocomplete="off" value="${esc(explorerCsvState.newName||'')}" oninput="explorerCsvState.newName=this.value"></div><div class="field"><label for="explorerCsvWallet">Wallet address</label><input id="explorerCsvWallet" placeholder="0x… (filled in from the files)" autocomplete="off" value="${esc(explorerCsvState.wallet||'')}" oninput="explorerCsvState.wallet=this.value;explorerCsvState.locked=true;checkExplorerCsvFiles()"></div><div class="field"><label for="explorerCsvNetwork">Network</label><select id="explorerCsvNetwork" onchange="explorerCsvState.chainId=this.value;explorerCsvState.locked=true;checkExplorerCsvFiles()">${networkOptions}</select></div></div>`;
+  return `<div class="field"><label for="explorerCsvTarget">Import into wallet</label><select id="explorerCsvTarget" onchange="chooseCsvWallet(this.value)">${options}<option value="new" ${chosen?'':'selected'}>+ Create a new wallet</option></select></div><p class="small csv-wallet-overview">${overview} <a href="wallets.html">Manage wallets</a></p>${details}`;
+}
+function renderCsvWalletPick(){const box=document.getElementById('csvWalletPick');if(box)box.innerHTML=csvWalletPickHtml()}
+function chooseCsvWallet(value){
+  explorerCsvState.target=value;explorerCsvState.locked=true;
+  if(value==='new'&&!explorerCsvState.wallet)explorerCsvState.wallet=csvFilesWallet();
+  renderCsvWalletPick();checkExplorerCsvFiles();
+}
 function checkExplorerCsvFiles(){
   setExplorerCsvStatus('');
-  const walletInput=document.getElementById('explorerCsvWallet');
+  if(autoPickCsvWallet())renderCsvWalletPick();
   const wallet=explorerCsvTarget();
-  if(wallet&&!walletInput.value.trim())walletInput.value=wallet;
-  explorerCsvState.wallet=walletInput.value;
+  const chosen=csvSelectedWallet();
+  const walletName=chosen?`<b>${esc(chosen.name||shortAddress(chosen.address))}</b>`:esc(shortAddress(wallet));
   for(const file of explorerCsvState.files)file.otherWallet=Boolean(wallet&&file.kind&&file.wallet&&file.wallet!==wallet);
   renderExplorerCsvFiles();
   if(!explorerCsvState.files.length)return;
   const usable=explorerCsvState.files.filter(file=>file.kind&&!file.otherWallet);
   const others=explorerCsvState.files.filter(file=>file.otherWallet);
-  const otherNote=others.length?`<b>${others.length} file${others.length===1?' belongs':'s belong'} to another wallet</b> (${[...new Set(others.map(file=>esc(shortAddress(file.wallet))))].join(', ')}) and will be left out, so each wallet's books stay separate. Import ${others.length===1?'it':'them'} on ${others.length===1?'its':'their'} own afterwards. `:'';
-  const symbol=usable.map(file=>file.nativeSymbol).find(Boolean);
-  const networkSelect=document.getElementById('explorerCsvNetwork');
-  if(symbol&&csvNetworkBySymbol[symbol])networkSelect.value=String(csvNetworkBySymbol[symbol]);
-  else if(symbol==='ETH'&&WalletSync.networkByChain(networkSelect.value)?.nativeAsset!=='ETH')networkSelect.value='1';
-  explorerCsvState.chainId=networkSelect.value;
+  const otherNote=others.length?`<b>${others.length} file${others.length===1?' belongs':'s belong'} to another wallet</b> (${[...new Set(others.map(file=>esc(shortAddress(file.wallet))))].join(', ')}) and will be left out, so each wallet's books stay separate. Import ${others.length===1?'it':'them'} afterwards into ${others.length===1?'its':'their'} own wallet. `:'';
   const missing=['txlist','tokentx'].filter(kind=>!usable.some(file=>file.kind===kind)).map(kind=>WalletSync.CSV_KINDS[kind]);
-  if(!usable.length)setExplorerCsvStatus(others.length?`${otherNote}No file belongs to ${esc(shortAddress(wallet))}: check the wallet address.`:'None of these files is a block-explorer export. Download them from the explorer tabs as described above.','error');
+  if(!usable.length)setExplorerCsvStatus(others.length?`${otherNote}No file belongs to ${walletName}: pick the wallet these files are from, or create a new one.`:'None of these files is a block-explorer export. Download them from the explorer tabs as described above.','error');
   else if(missing.length)setExplorerCsvStatus(`${otherNote}You can add more files: choose files again and they are added to this list. If the wallet has any, also add the <b>${missing.join('</b> and <b>')}</b> export${missing.length===1?'':'s'}, or the balances will not be complete.`,'warn');
-  else setExplorerCsvStatus(`${otherNote}${usable.length} file${usable.length===1?'':'s'} ready for ${esc(shortAddress(wallet))}. Press <b>Import wallet CSV</b>.`,others.length?'warn':'');
+  else setExplorerCsvStatus(`${otherNote}${usable.length} file${usable.length===1?'':'s'} ready for ${walletName}. Press <b>Import wallet CSV</b>.`,others.length?'warn':'');
 }
 async function importExplorerCsv(){
-  const address=document.getElementById('explorerCsvWallet').value.trim();
-  if(!/^0x[a-fA-F0-9]{40}$/.test(address)){setExplorerCsvStatus('Enter your wallet address: 0x followed by 40 characters.','error');return}
   checkExplorerCsvFiles();
+  let chosen=csvSelectedWallet(),address,chainId;
+  if(chosen){address=chosen.address;chainId=csvWalletNetwork(chosen).chainId}
+  else{
+    address=String(explorerCsvState.wallet||'').trim();chainId=Number(explorerCsvState.chainId||1);
+    const name=String(explorerCsvState.newName||'').trim();
+    if(!name){setExplorerCsvStatus('Give the new wallet a name, for example <b>Main wallet</b>.','error');document.getElementById('explorerCsvName')?.focus();return}
+    if(!/^0x[a-fA-F0-9]{40}$/.test(address)){setExplorerCsvStatus('Enter the new wallet address: 0x followed by 40 characters.','error');return}
+  }
   const usable=explorerCsvState.files.filter(file=>file.kind&&!file.otherWallet);
-  if(!usable.length){setExplorerCsvStatus(explorerCsvState.files.length?`None of the chosen files belongs to ${esc(shortAddress(address))}. Check the wallet address.`:'Choose the CSV files you downloaded from the block explorer first.','error');return}
-  const chainId=Number(document.getElementById('explorerCsvNetwork').value);
+  if(!usable.length){setExplorerCsvStatus(explorerCsvState.files.length?'None of the chosen files belongs to this wallet. Pick the wallet these files are from, or create a new one.':'Choose the CSV files you downloaded from the block explorer first.','error');return}
   const network=WalletSync.networkByChain(chainId);
   const symbol=usable.map(file=>file.nativeSymbol).find(Boolean);
-  if(symbol&&symbol!==network.nativeAsset&&!(symbol==='MATIC'&&network.nativeAsset==='POL')){setExplorerCsvStatus(`These files are in ${esc(symbol)}, but ${esc(network.name)} uses ${esc(network.nativeAsset)}. Pick the network the files came from.`,'error');return}
+  if(symbol&&symbol!==network.nativeAsset&&!(symbol==='MATIC'&&network.nativeAsset==='POL')){setExplorerCsvStatus(`These files are in ${esc(symbol)}, but ${esc(network.name)} uses ${esc(network.nativeAsset)}. ${chosen?'Pick a wallet on the network the files came from.':'Pick the network the files came from.'}`,'error');return}
   const datasets=WalletSync.csvDatasets(usable);
   const fetched=WalletSync.normalizeHistory(datasets,{address,chainId,hiddenContracts:hiddenContractsFor(chainId)});
   fetched.datasetCounts=Object.fromEntries(Object.entries(datasets).filter(([,rows])=>rows.length).map(([kind,rows])=>[kind,rows.length]));
-  if(!fetched.records.length){setExplorerCsvStatus('No movements for this wallet were found in these files. Check the wallet address.','error');return}
+  if(!fetched.records.length){setExplorerCsvStatus('No movements for this wallet were found in these files. Check the wallet.','error');return}
+  // A new wallet is saved with its name; the same address on the same network is never saved twice.
+  if(!chosen){
+    chosen=csvEvmWallets().find(wallet=>wallet.network===network.id&&wallet.address.toLowerCase()===address.toLowerCase());
+    if(!chosen){
+      const id=Math.max(0,...db.wallets.map(wallet=>Number(wallet.id)||0))+1;
+      chosen={id,name:String(explorerCsvState.newName).trim(),token:network.nativeAsset,network:network.id,address,tokenAddress:'',decimals:18};
+      db.wallets.push(chosen);
+    }
+  }
   let booked;
   try{booked=bookWalletHistory(address,chainId,fetched,{csvImportedAt:new Date().toISOString()})}catch(error){setExplorerCsvStatus(esc(error.message),'error');return}
   const {added,already,imported,sync}=booked;const stats=fetched.stats;
   // Files of other wallets stay in the list, ready to import next.
   explorerCsvState.files=explorerCsvState.files.filter(file=>file.otherWallet);
   const leftOver=explorerCsvState.files.length;
-  const summary=`Imported ${fetched.records.length} records for ${esc(shortAddress(address))} on ${esc(network.name)}: <b>${added} new</b>, ${already} already in the software.${stats.failed?` ${stats.failed} failed transaction${stats.failed===1?' was':'s were'} booked as gas fee only.`:''}${stats.zeroValue?` ${stats.zeroValue} zero-value transfer${stats.zeroValue===1?' was':'s were'} left out: these are address-poisoning attempts.`:''}${stats.unrelated?` ${stats.unrelated} row${stats.unrelated===1?' that does':'s that do'} not involve this wallet ${stats.unrelated===1?'was':'were'} left out.`:''}${leftOver?` The ${leftOver} file${leftOver===1?'':'s'} of another wallet ${leftOver===1?'is':'are'} still listed: press Import wallet CSV again to import ${leftOver===1?'it':'them'} for that wallet.`:''}`;
+  explorerCsvState.target=String(chosen.id);explorerCsvState.locked=false;explorerCsvState.newName='';explorerCsvState.wallet='';
+  const summary=`Imported ${fetched.records.length} records into <b>${esc(chosen.name||shortAddress(address))}</b> (${esc(shortAddress(address))}, ${esc(network.name)}): <b>${added} new</b>, ${already} already in the software.${stats.failed?` ${stats.failed} failed transaction${stats.failed===1?' was':'s were'} booked as gas fee only.`:''}${stats.zeroValue?` ${stats.zeroValue} zero-value transfer${stats.zeroValue===1?' was':'s were'} left out: these are address-poisoning attempts.`:''}${stats.unrelated?` ${stats.unrelated} row${stats.unrelated===1?' that does':'s that do'} not involve this wallet ${stats.unrelated===1?'was':'were'} left out.`:''}${leftOver?` The ${leftOver} file${leftOver===1?'':'s'} of another wallet ${leftOver===1?'is':'are'} still listed: check the wallet below and press Import wallet CSV again.`:''}`;
+  for(const file of explorerCsvState.files)file.otherWallet=false;
+  autoPickCsvWallet();
   render();
-  const nextWallet=document.getElementById('explorerCsvWallet');
-  if(nextWallet){nextWallet.value='';explorerCsvState.wallet=leftOver?explorerCsvTarget():'';nextWallet.value=explorerCsvState.wallet;for(const file of explorerCsvState.files)file.otherWallet=false;renderExplorerCsvFiles()}
   setExplorerCsvStatus(`${summary} <a href="sync.html">Open Wallet Sync</a> to compare with on-chain balances and review fake tokens.`,'ok');
   const fake=new Set(fakeCandidatesFor(sync).filter(item=>item.verdict==='likely').map(item=>item.contract));
   const toPrice=imported.filter(tx=>!tx.nft&&!fake.has(String(tx.tokenContract||'').toLowerCase()));
@@ -2433,14 +2491,13 @@ function wallets(){
   updateWalletActivity();
 }
 function importExport(){
-  const csvNetworkOptions=WalletSync.NETWORKS.map(network=>`<option value="${network.chainId}" ${String(network.chainId)===String(explorerCsvState.chainId||1)?'selected':''}>${esc(network.name)}</option>`).join('');
   shell('Import / Export',`<section class="card import-intro"><span class="section-eyebrow">IMPORT & EXPORT</span><h2>Bring your activity in, or back it up</h2><p class="small">Import a wallet CSV from a block explorer or an exchange CSV, or back up and restore your workspace. To pull a wallet&#39;s history straight from the blockchain with an API key, use Wallet Sync.</p></section>
   <details class="card import-flow" open><summary><span class="import-step">1</span><span class="import-summary-copy"><strong>Import from a CSV file</strong><small>A wallet export from a block explorer, or an exchange export</small></span></summary><div class="import-flow-body">
     <details class="import-subflow" open><summary><strong>Wallet CSV from a block explorer</strong><small>Etherscan, BscScan, Basescan, Arbiscan, Polygonscan or Snowscan</small></summary><div class="import-subflow-body explorer-csv">
       <ol class="explorer-csv-steps small"><li>Open your wallet address on the block explorer, for example <b>etherscan.io/address/0x…</b></li><li>On each tab you use: <b>Transactions</b>, <b>Internal Transactions</b>, <b>Token Transfers (ERC-20)</b> and <b>NFT Transfers</b>, click <b>Download Page Data</b> or <b>CSV Export</b> at the bottom, pick the full date range and download.</li><li>Choose the downloaded files below, all at once or one after another: each file you pick is added to the list. Each file's type, the wallet address and the network are detected for you.</li></ol>
       <div class="field"><label for="explorerCsv">CSV files from the explorer</label><input id="explorerCsv" type="file" accept=".csv,text/csv" multiple onchange="previewExplorerCsv()"></div>
       <ul id="explorerCsvFiles" class="explorer-csv-files">${explorerCsvState.files.map(explorerCsvFileRow).join('')}</ul>
-      <div class="formgrid"><div class="field"><label for="explorerCsvWallet">Your wallet address</label><input id="explorerCsvWallet" placeholder="0x… (filled in from the files)" autocomplete="off" value="${esc(explorerCsvState.wallet||'')}" oninput="explorerCsvState.wallet=this.value;checkExplorerCsvFiles()"></div><div class="field"><label for="explorerCsvNetwork">Network</label><select id="explorerCsvNetwork" onchange="explorerCsvState.chainId=this.value">${csvNetworkOptions}</select></div></div>
+      <div id="csvWalletPick" class="csv-wallet-pick">${csvWalletPickHtml()}</div>
       <button class="btn" onclick="importExplorerCsv()">Import wallet CSV</button>
       <div id="explorerCsvStatus" class="sync-message ${explorerCsvState.tone||''}" aria-live="polite">${explorerCsvState.message||''}</div><p id="explorerCsvPriceStatus" class="small" aria-live="polite"></p>
       <p class="small">Records are booked exactly like Wallet Sync: gas fees, failed transactions as fee only, and address-poisoning transfers left out. Files you import twice, or wallets you also sync, are not double counted.</p>
