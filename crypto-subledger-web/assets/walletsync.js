@@ -269,7 +269,7 @@
     const wallet = lower(options.address);
     const hidden = new Set((options.hiddenContracts || []).map(lower));
     const records = [];
-    const stats = { failed: 0, zeroValue: 0, invalid: 0, hiddenSkipped: 0, nft: 0 };
+    const stats = { failed: 0, zeroValue: 0, invalid: 0, hiddenSkipped: 0, nft: 0, unrelated: 0 };
     const zeroValueByContract = {};
     const poisoning = [];
     const failedHashes = new Set();
@@ -284,6 +284,8 @@
       const hash = lower(row.hash);
       const from = lower(row.from), to = lower(row.to);
       const outgoing = from === wallet, incoming = to === wallet;
+      // A row that neither comes from nor goes to this wallet belongs to another wallet's history.
+      if (!outgoing && !incoming) { stats.unrelated++; continue; }
       const failed = String(row.isError) === '1' || String(row.txreceipt_status) === '0';
       const feeWei = outgoing ? gasFeeWei(row) : '0';
       const fee = Number(toDecimalString(feeWei, 18));
@@ -800,6 +802,15 @@
     const [address, count] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0] || [];
     return address && count >= total * 0.6 ? address : '';
   }
+  // Explorer exports name the wallet in the file name: export-0x…csv, export-token-0x…csv, export-internal-tx-0x…csv.
+  function walletFromFileName(name) {
+    const match = String(name || '').match(/0x[0-9a-fA-F]{40}/);
+    return match ? match[0].toLowerCase() : '';
+  }
+  // The wallet a file belongs to: from its name, otherwise the address in (nearly) every row.
+  function csvFileWallet(file) {
+    return walletFromFileName(file.name) || guessCsvWallet([file]);
+  }
   function csvDatasets(parsedFiles) {
     const datasets = { txlist: [], txlistinternal: [], tokentx: [], tokennfttx: [], token1155tx: [] };
     for (const file of parsedFiles) if (file.kind) datasets[file.kind].push(...file.rows);
@@ -816,6 +827,7 @@
     callEtherscan, fetchDataset, fetchHistory, normalizeHistory,
     softwareBalances, compareBalances, diagnose, projectAfterFixes, residualCauses,
     fakeTokenCandidates, isOfficialContract, walletSentHashes, assetKey, belongsToWallet,
-    CSV_KINDS, parseExplorerCsv, detectExplorerCsv, decimalToUnits, unitsToBase, guessCsvWallet, csvDatasets, movementKey
+    CSV_KINDS, parseExplorerCsv, detectExplorerCsv, decimalToUnits, unitsToBase, guessCsvWallet, csvDatasets, movementKey,
+    walletFromFileName, csvFileWallet
   };
 });
