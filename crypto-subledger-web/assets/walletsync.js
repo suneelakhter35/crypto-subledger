@@ -730,7 +730,7 @@
     const hasTokenId = ['tokenid', 'tokenidnumber', 'nfttokenid'].some(has);
     const hasQty = ['tokenvalue', 'quantity', 'value', 'tokenquantity', 'amount'].some(has);
     if (hasTokenId) return hasQty ? 'token1155tx' : 'tokennfttx';
-    if (hasQty && (has('tokensymbol') || has('contractaddress') || has('tokenname'))) return 'tokentx';
+    if (hasQty && ['from', 'fromaddress'].some(has)) return 'tokentx';
     return null;
   }
   function csvNativeSymbol(headers) {
@@ -750,7 +750,7 @@
     const sym = nativeSymbol.toLowerCase();
     const out = [];
     const seen = {};
-    let invalid = 0;
+    let invalid = 0, noContract = 0;
     for (const row of rows) {
       const hash = lower(csvField(row, ['txhash', 'transactionhash', 'hash']));
       if (!/^0x[0-9a-f]{64}$/.test(hash)) { invalid++; continue; }
@@ -769,6 +769,7 @@
           out.push(item);
         } else {
           const contract = lower(csvField(row, ['contractaddress', 'tokencontractaddress', 'tokenaddress']));
+          if (!/^0x[0-9a-f]{40}$/.test(contract)) { noContract++; continue; }
           const counter = `${hash}:${contract}`;
           seen[counter] = (seen[counter] || 0) + 1;
           const item = {
@@ -787,7 +788,7 @@
         }
       } catch { invalid++; }
     }
-    return { kind, label: CSV_KINDS[kind], rows: out, nativeSymbol, invalid, headers };
+    return { kind, label: CSV_KINDS[kind], rows: out, nativeSymbol, invalid, noContract, total: rows.length, headers };
   }
   // The wallet is the address that appears in (nearly) every row.
   function guessCsvWallet(parsedFiles) {

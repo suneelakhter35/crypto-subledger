@@ -1026,17 +1026,37 @@ function bookWalletHistory(address,chainId,fetched,extra={}){
   return {added,already,imported,sync,id};
 }
 const explorerCsvState={files:[]};
+const csvFileId=file=>`${file.name}|${file.size}|${file.lastModified}`;
 const csvNetworkBySymbol={BNB:56,POL:137,MATIC:137,AVAX:43114};
 function setExplorerCsvStatus(html,tone=''){explorerCsvState.message=html;explorerCsvState.tone=tone;const el=document.getElementById('explorerCsvStatus');if(el){el.className=`sync-message ${tone}`;el.innerHTML=html}}
+function explorerCsvFileRow(file,index){
+  const count=file.kind?(file.total===0?'Empty: no transfers':`${file.rows.length} row${file.rows.length===1?'':'s'}`):'Skipped';
+  const note=file.kind&&file.noContract?` <small>${file.noContract} row${file.noContract===1?'':'s'} without a token contract were skipped: export from the wallet's Token Transfers tab</small>`:'';
+  return `<li class="${file.kind?'done':'bad'}"><span title="${esc(file.name)}">${esc(file.name)}</span><span>${esc(file.label)}${note}</span><b>${count}</b><button type="button" class="link-button" onclick="removeExplorerCsvFile(${index})" aria-label="Remove ${esc(file.name)}">Remove</button></li>`;
+}
+function renderExplorerCsvFiles(){
+  const list=document.getElementById('explorerCsvFiles');if(!list)return;
+  list.innerHTML=explorerCsvState.files.map(explorerCsvFileRow).join('');
+}
+function removeExplorerCsvFile(index){explorerCsvState.files.splice(index,1);renderExplorerCsvFiles();checkExplorerCsvFiles()}
+// Files picked in several goes are kept together; picking the same file again replaces it.
 async function previewExplorerCsv(){
-  const input=document.getElementById('explorerCsv');const list=document.getElementById('explorerCsvFiles');
-  explorerCsvState.files=[];setExplorerCsvStatus('');
-  const files=[...(input?.files||[])];if(!files.length){list.innerHTML='';return}
+  const input=document.getElementById('explorerCsv');
+  const files=[...(input?.files||[])];
   for(const file of files){
-    try{explorerCsvState.files.push({name:file.name,...WalletSync.parseExplorerCsv(await file.text())})}
-    catch(error){explorerCsvState.files.push({name:file.name,kind:null,label:'Could not read this file',rows:[]})}
+    let parsed;
+    try{parsed=WalletSync.parseExplorerCsv(await file.text())}catch(error){parsed={kind:null,label:'Could not read this file',rows:[]}}
+    const entry={id:csvFileId(file),name:file.name,...parsed};
+    const at=explorerCsvState.files.findIndex(item=>item.id===entry.id||item.name===entry.name);
+    if(at>=0)explorerCsvState.files[at]=entry;else explorerCsvState.files.push(entry);
   }
-  list.innerHTML=explorerCsvState.files.map(file=>`<li class="${file.kind?'done':'bad'}"><span>${esc(file.name)}</span><span>${esc(file.label)}</span><b>${file.kind?`${file.rows.length} row${file.rows.length===1?'':'s'}`:'Skipped'}</b></li>`).join('');
+  if(input)input.value='';
+  renderExplorerCsvFiles();
+  checkExplorerCsvFiles();
+}
+function checkExplorerCsvFiles(){
+  setExplorerCsvStatus('');
+  if(!explorerCsvState.files.length)return;
   const usable=explorerCsvState.files.filter(file=>file.kind);
   const wallet=WalletSync.guessCsvWallet(usable);
   const walletInput=document.getElementById('explorerCsvWallet');
@@ -1047,10 +1067,10 @@ async function previewExplorerCsv(){
   else if(symbol==='ETH'&&WalletSync.networkByChain(networkSelect.value)?.nativeAsset!=='ETH')networkSelect.value='1';
   const missing=['txlist','tokentx'].filter(kind=>!usable.some(file=>file.kind===kind)).map(kind=>WalletSync.CSV_KINDS[kind]);
   if(!usable.length)setExplorerCsvStatus('None of these files is a block-explorer export. Download them from the explorer tabs as described above.','error');
-  else if(missing.length)setExplorerCsvStatus(`Tip: also add the <b>${missing.join('</b> and <b>')}</b> export${missing.length===1?'':'s'}, or the balances will not be complete.`,'warn');
+  else if(missing.length)setExplorerCsvStatus(`You can add more files: choose files again and they are added to this list. If the wallet has any, also add the <b>${missing.join('</b> and <b>')}</b> export${missing.length===1?'':'s'}, or the balances will not be complete.`,'warn');
+  else setExplorerCsvStatus(`${usable.length} file${usable.length===1?'':'s'} ready. Press <b>Import wallet CSV</b>.`,'');
 }
 async function importExplorerCsv(){
-  if(!explorerCsvState.files.length)await previewExplorerCsv();
   const usable=explorerCsvState.files.filter(file=>file.kind);
   if(!usable.length){setExplorerCsvStatus('Choose the CSV files you downloaded from the block explorer first.','error');return}
   const address=document.getElementById('explorerCsvWallet').value.trim();
@@ -2397,9 +2417,9 @@ function importExport(){
   shell('Import / Export',`<section class="card import-intro"><span class="section-eyebrow">IMPORT & EXPORT</span><h2>Bring your activity in, or back it up</h2><p class="small">Import a wallet CSV from a block explorer or an exchange CSV, or back up and restore your workspace. To pull a wallet&#39;s history straight from the blockchain with an API key, use Wallet Sync.</p></section>
   <details class="card import-flow" open><summary><span class="import-step">1</span><span class="import-summary-copy"><strong>Import from a CSV file</strong><small>A wallet export from a block explorer, or an exchange export</small></span></summary><div class="import-flow-body">
     <details class="import-subflow" open><summary><strong>Wallet CSV from a block explorer</strong><small>Etherscan, BscScan, Basescan, Arbiscan, Polygonscan or Snowscan</small></summary><div class="import-subflow-body explorer-csv">
-      <ol class="explorer-csv-steps small"><li>Open your wallet address on the block explorer, for example <b>etherscan.io/address/0x…</b></li><li>On each tab you use: <b>Transactions</b>, <b>Internal Transactions</b>, <b>Token Transfers (ERC-20)</b> and <b>NFT Transfers</b>, click <b>Download Page Data</b> or <b>CSV Export</b> at the bottom, pick the full date range and download.</li><li>Select <b>all the downloaded files at once</b> below. Each file's type, the wallet address and the network are detected for you.</li></ol>
+      <ol class="explorer-csv-steps small"><li>Open your wallet address on the block explorer, for example <b>etherscan.io/address/0x…</b></li><li>On each tab you use: <b>Transactions</b>, <b>Internal Transactions</b>, <b>Token Transfers (ERC-20)</b> and <b>NFT Transfers</b>, click <b>Download Page Data</b> or <b>CSV Export</b> at the bottom, pick the full date range and download.</li><li>Choose the downloaded files below, all at once or one after another: each file you pick is added to the list. Each file's type, the wallet address and the network are detected for you.</li></ol>
       <div class="field"><label for="explorerCsv">CSV files from the explorer</label><input id="explorerCsv" type="file" accept=".csv,text/csv" multiple onchange="previewExplorerCsv()"></div>
-      <ul id="explorerCsvFiles" class="explorer-csv-files"></ul>
+      <ul id="explorerCsvFiles" class="explorer-csv-files">${explorerCsvState.files.map(explorerCsvFileRow).join('')}</ul>
       <div class="formgrid"><div class="field"><label for="explorerCsvWallet">Your wallet address</label><input id="explorerCsvWallet" placeholder="0x… (filled in from the files)" autocomplete="off"></div><div class="field"><label for="explorerCsvNetwork">Network</label><select id="explorerCsvNetwork">${csvNetworkOptions}</select></div></div>
       <button class="btn" onclick="importExplorerCsv()">Import wallet CSV</button>
       <div id="explorerCsvStatus" class="sync-message ${explorerCsvState.tone||''}" aria-live="polite">${explorerCsvState.message||''}</div><p id="explorerCsvPriceStatus" class="small" aria-live="polite"></p>
