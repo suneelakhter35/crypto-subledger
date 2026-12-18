@@ -1576,6 +1576,7 @@ select:focus {
 
 .field {
   display: grid;
+  align-content: start;
   gap: 5px;
   margin: 10px 0;
 }
@@ -1982,3 +1983,18 @@ input[type="file"] {
 .poison-address { font-size: 12px; word-break: break-all; white-space: normal; }
 @media (max-width: 900px) { .fake-card > summary { grid-template-columns: auto minmax(0, 1fr); } .fake-card-stats { grid-column: 1 / -1; justify-content: flex-start; text-align: left; } }
 .recheck-note { margin: 4px 0 10px; }
+
+/* Form alignment: fields side by side share one label line and one control height. */
+.field label,
+.filter-grid label { line-height: 17px; }
+.field input:not([type="checkbox"]):not([type="radio"]),
+.field select { height: 40px; }
+.field input[type="file"] { padding: 7px 10px; }
+.filter-grid input:not([type="checkbox"]):not([type="radio"]),
+.filter-grid select { height: 36px; }
+.import-network { display: flex; flex-direction: column; }
+.import-network > p { flex: 1 0 auto; }
+.import-network > .btn { align-self: flex-start; }
+/* Row action buttons stay on one line so table rows keep a normal height. */
+td .table-actions { flex-wrap: nowrap; }
+td .table-actions .btn { white-space: nowrap; }
