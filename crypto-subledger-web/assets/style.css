@@ -1998,3 +1998,15 @@ input[type="file"] {
 /* Row action buttons stay on one line so table rows keep a normal height. */
 td .table-actions { flex-wrap: nowrap; }
 td .table-actions .btn { white-space: nowrap; }
+
+/* Block-explorer CSV import */
+.explorer-csv-steps { margin: 0 0 6px; padding-left: 18px; display: grid; gap: 4px; }
+.explorer-csv-files { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.explorer-csv-files:empty { display: none; }
+.explorer-csv-files li { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); font-size: 13px; }
+.explorer-csv-files li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.explorer-csv-files li.done b { color: var(--positive); }
+.explorer-csv-files li.bad { opacity: .7; }
+.explorer-csv-files li.bad b { color: var(--negative); }
+.explorer-csv .btn { justify-self: start; }
+@media (max-width: 640px) { .explorer-csv-files li { grid-template-columns: 1fr auto; } .explorer-csv-files li span:nth-child(2) { grid-column: 1 / -1; grid-row: 2; color: var(--muted); } }
