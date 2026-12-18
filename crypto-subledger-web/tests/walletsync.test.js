@@ -282,3 +282,17 @@ test('reads the short Etherscan token export, empty or without a contract column
   assert.equal(noContract.rows.length, 0);
   assert.equal(noContract.noContract, 1);
 });
+
+test('keeps each wallet separate when explorer files of two wallets are mixed', () => {
+  const B = '0x3333333333333333333333333333333333333333';
+  assert.equal(ws.walletFromFileName('export-token-0x238adA573e2f08aa1f73715E1375c9DB43ADc6A2 (1).csv'), '0x238ada573e2f08aa1f73715e1375c9db43adc6a2');
+  assert.equal(ws.walletFromFileName('my-wallet.csv'), '');
+  const mine = ws.parseExplorerCsv(TX_CSV);
+  const theirs = ws.parseExplorerCsv(TX_CSV.split('\n')[0] + `\n"${H(8)}","110","1700001000","2023-11-14 22:30:00","${OTHER}","${B}","","5","0","0","0","0","0","","","Transfer"` +
+    `\n"${H(9)}","111","1700001100","2023-11-14 22:31:40","${B}","${FAKE_USDT}","","0","1","0","0.0001","0","0","","","Transfer"`);
+  assert.equal(ws.csvFileWallet({ name: 'export.csv', ...mine }), WALLET);
+  assert.equal(ws.csvFileWallet({ name: 'export.csv', ...theirs }), B);
+  const { records, stats } = ws.normalizeHistory(ws.csvDatasets([mine, theirs]), { address: WALLET, chainId: 1 });
+  assert.equal(records.some(record => record.txHash === H(8)), false, 'a row of another wallet is never booked');
+  assert.equal(stats.unrelated, 2);
+});
