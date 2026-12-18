@@ -2010,3 +2010,8 @@ td .table-actions .btn { white-space: nowrap; }
 .explorer-csv-files li.bad b { color: var(--negative); }
 .explorer-csv .btn { justify-self: start; }
 @media (max-width: 640px) { .explorer-csv-files li { grid-template-columns: 1fr auto; } .explorer-csv-files li span:nth-child(2) { grid-column: 1 / -1; grid-row: 2; color: var(--muted); } }
+.explorer-csv-files li { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) auto auto; }
+.explorer-csv-files li small { display: block; color: var(--warning-ink); margin-top: 2px; }
+.link-button { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-decoration: underline; cursor: pointer; }
+.link-button:hover { color: var(--negative); }
+@media (max-width: 640px) { .explorer-csv-files li { grid-template-columns: 1fr auto auto; } }

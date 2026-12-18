@@ -271,3 +271,14 @@ test('detects BscScan files and rejects files that are not explorer exports', ()
   assert.equal(ws.unitsToBase('0.000000000000000001', 18), '1');
   assert.equal(ws.unitsToBase('1,000', 18), '1000000000000000000000');
 });
+
+test('reads the short Etherscan token export, empty or without a contract column', () => {
+  const header = '"Transaction Hash","Blockno","UnixTimestamp","DateTime (UTC)","From","To","Quantity","Method"';
+  const empty = ws.parseExplorerCsv(header + '\n');
+  assert.equal(empty.kind, 'tokentx');
+  assert.equal(empty.total, 0);
+  const noContract = ws.parseExplorerCsv(`${header}\n"${H(7)}","1","1700000000","2023-11-14 22:13:20","${OTHER}","${WALLET}","5","Transfer"`);
+  assert.equal(noContract.kind, 'tokentx');
+  assert.equal(noContract.rows.length, 0);
+  assert.equal(noContract.noContract, 1);
+});
