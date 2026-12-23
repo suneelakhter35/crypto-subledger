@@ -340,7 +340,7 @@ function table(rows,selectable=false,transactionIndices=null){
   }).join(''):`<tr><td colspan="${columns}">No transactions yet.</td></tr>`;
   return `<div class="tablewrap"><table><thead><tr>${selectionHeading}<th>DATE</th><th>ASSET</th><th>TYPE</th><th>CATEGORY</th><th>QUANTITY</th><th>UNIT PRICE</th><th>VALUE</th><th>FEE</th><th>REVIEW</th><th>ACCOUNTING</th><th>RECONCILIATION</th><th></th></tr></thead><tbody>${bodyRows}</tbody></table></div>`;
 }
-function add(){
+function add(wallet=null){
   document.querySelector('#modal')?.remove();
   document.body.insertAdjacentHTML('beforeend',`<dialog id="modal"><form id="txform"><h2>Add transaction</h2><div class="formgrid">
     <div class="field"><label>Date</label><input name="date" type="date" required value="${new Date().toISOString().slice(0,10)}"></div>
@@ -351,7 +351,7 @@ function add(){
     <div class="field"><label>Fee (${db.settings.currency})</label><input name="fee" type="number" min="0" step="any" value="0"></div>
     <div class="field"><label for="txFrom">From Address</label><input id="txFrom" name="from" type="text" autocomplete="off" placeholder="Source wallet address"></div>
     <div class="field"><label for="txTo">To Address</label><input id="txTo" name="to" type="text" autocomplete="off" placeholder="Destination wallet address"></div>
-    <div class="field"><label for="txWallet">Wallet Name</label><input id="txWallet" name="wallet" type="text" autocomplete="off" placeholder="Wallet or exchange name"></div>
+    <div class="field"><label for="txWallet">Wallet Name</label><input id="txWallet" name="wallet" type="text" autocomplete="off" value="${esc(wallet?.name||'')}" ${wallet?'readonly':''} placeholder="Wallet or exchange name"></div>
   </div><div class="actions"><button type="button" class="btn alt" onclick="modal.close()">Cancel</button> <button class="btn">Save</button></div></form></dialog>`);
   const dialog=document.getElementById('modal');
   dialog.showModal();
@@ -359,6 +359,7 @@ function add(){
     e.preventDefault();
     const form=new FormData(e.currentTarget),type=form.get('type');
     const tx={id:Date.now(),date:form.get('date'),asset:String(form.get('asset')).trim().toUpperCase(),type,category:defaultCategory(type),qty:Number(form.get('qty')),price:Number(form.get('price')),priceCurrency:db.settings.currency,fee:Number(form.get('fee'))||0,feeCurrency:db.settings.currency,from:String(form.get('from')||'').trim(),to:String(form.get('to')||'').trim(),wallet:String(form.get('wallet')||'').trim(),status:'Needs review',reconciled:false};
+    if(wallet)tx.accountId=wallet.accountId;
     db.transactions.push(tx);postTransaction(tx);save();dialog.close();render();
   };
   dialog.addEventListener('close',()=>dialog.remove());
@@ -460,7 +461,7 @@ function dashboardHoldings(){
   }
   return [...assets.values()].filter(x=>Math.abs(x.qty)>1e-10).map(item=>({...item,sources:[...item.sources]})).sort((a,b)=>Math.abs(b.qty)-Math.abs(a.qty));
 }
-const walletSourcePrefixes=['etherscan-','mempool-','solana-','exchange-'];
+const walletSourcePrefixes=['etherscan-','mempool-','solana-','exchange-','file-'];
 function isWalletActivity(tx){return walletSourcePrefixes.some(source=>String(tx.source||'').startsWith(source))||Boolean(tx.wallet&&tx.wallet!=='Wallet not specified')}
 function walletSourceName(tx){
   const source=String(tx.source||'');
@@ -474,23 +475,6 @@ function walletSourceName(tx){
   if(source.startsWith('solana-'))return'Solana';
   if(source.startsWith('exchange-'))return source.replace('exchange-','');
   return source==='quick-entry'?'Manual entry':'Manual / imported';
-}
-function walletSourceGroups(transactions){
-  const groups=new Map();
-  for(const tx of transactions.filter(isWalletActivity)){
-    const source=String(tx.source||''),key=String(tx.accountId||`${source}:${tx.wallet||''}`);
-    const group=groups.get(key)||{label:walletSourceName(tx),type:source.startsWith('exchange-')?'Exchange':'Wallet / network',count:0,normalTxHashes:new Set(),normalUnlinked:0,internalTransfers:0,erc20Events:0,otherEtherscanRecords:0};
-    group.count++;
-    if(source.startsWith('etherscan-')){
-      if(source.endsWith('-native')){
-        if(tx.txHash)group.normalTxHashes.add(String(tx.txHash).toLowerCase());else group.normalUnlinked++;
-      }else if(source.endsWith('-internal'))group.internalTransfers++;
-      else if(source.endsWith('-erc20'))group.erc20Events++;
-      else group.otherEtherscanRecords++;
-    }
-    groups.set(key,group);
-  }
-  return [...groups.values()];
 }
 function marketPriceFor(asset){
   const record=db.marketPrices?.[String(asset||'').toUpperCase()];
@@ -537,7 +521,8 @@ function dashboard(){
     const sourceLabel=item.sources.join(', ');
     return `<tr><td><span class="asset-inline"><span class="coin-icon">${esc(item.asset.slice(0,1))}</span><span><b>${esc(item.asset)}</b><small>${esc(sourceLabel||'Tracked activity')}</small></span></span></td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${price?money(price.price):'—'}</td><td>${value===null?'—':money(value)}</td><td>${allocation}</td></tr>`;
   }).join(''):'<tr><td colspan="5" class="empty-state">Add or import transactions to see estimated asset balances here.</td></tr>';
-  const walletBalanceRows=db.wallets.length?db.wallets.map(wallet=>{
+  const chainWallets=db.wallets.filter(wallet=>!isImportedWallet(wallet));
+  const walletBalanceRows=chainWallets.length?chainWallets.map(wallet=>{
     const id=Number(wallet.id),network=walletProfileNetwork(wallet),software=walletSoftwareBalance(wallet),snapshot=walletApiBalanceSnapshot(wallet);
     const token=String(wallet.token||network?.nativeAsset||'').trim();
     const difference=snapshot?snapshot.balance-software.qty:null;
@@ -576,7 +561,7 @@ function dashboard(){
       <section class="card metric-card"><span class="metric-label">Posted to ledger</span><strong class="metric">${postedCount} <span class="metric-denominator">/ ${filtered.length}</span></strong><span class="metric-note">${filtered.length-postedCount} pending accounting review</span></section>
     </div>
     <section class="card dashboard-card overview-wallet-balances" id="wallet-balances">
-      <div class="section-heading"><div><span class="section-eyebrow">WALLET RECONCILIATION</span><h2>Wallet balances</h2><p class="small">Software balance is calculated from imported activity. On-chain balance is the latest read-only network check.</p></div><div class="table-actions"><button class="btn alt" id="refreshAllWalletBalances" type="button" ${db.wallets.length?'':'disabled'} onclick="checkAllWalletApiBalances()">Refresh all</button><a class="subtle-link" href="wallets.html">Manage wallets →</a></div></div>
+      <div class="section-heading"><div><span class="section-eyebrow">WALLET RECONCILIATION</span><h2>Wallet balances</h2><p class="small">Software balance is calculated from imported activity. On-chain balance is the latest read-only network check.</p></div><div class="table-actions"><button class="btn alt" id="refreshAllWalletBalances" type="button" ${chainWallets.length?'':'disabled'} onclick="checkAllWalletApiBalances()">Refresh all</button><a class="subtle-link" href="wallets.html">Manage wallets →</a></div></div>
       <div class="tablewrap"><table class="dashboard-table"><thead><tr><th>WALLET / TOKEN</th><th>SOFTWARE BALANCE</th><th>ON-CHAIN BALANCE</th><th>DIFFERENCE / VARIANCE</th><th>LAST CHECK</th><th>ACTION</th></tr></thead><tbody>${walletBalanceRows}</tbody></table></div>
       <p class="chart-footnote">Difference is on-chain minus software. Variance is the signed difference as a percentage of the absolute software balance; it is unavailable without imported activity or when software balance is zero. Imported history may be incomplete.</p>
       <p class="small" id="overview-wallet-bulk-status" aria-live="polite"></p>
@@ -600,7 +585,8 @@ function dashboard(){
 // Wallet chooser: one box, shared by the Wallets and Transactions tabs.
 const WALLET_VIEW_KEY='subledger-wallet-view',NO_WALLET='none';
 const walletKeyCase=key=>/^solana:/i.test(key)?key:key.toLowerCase();
-const walletProfileKey=wallet=>walletKeyCase(`${wallet.network}:${String(wallet.address||'').trim()}`);
+const isImportedWallet=wallet=>Boolean(wallet.accountId);
+const walletProfileKey=wallet=>walletKeyCase(wallet.accountId||`${wallet.network}:${String(wallet.address||'').trim()}`);
 // Every transaction belongs to exactly one key, so the wallet counts add up to the total.
 function walletKeyFinder(){
   const cache=new Map();
@@ -614,7 +600,7 @@ function walletKeyFinder(){
         if(tx.network&&network&&tx.network!==network.name)return false;
         if(tx.chainId&&network?.chainId&&Number(tx.chainId)!==Number(network.chainId))return false;
         if(!name)return false;
-        return (item.network==='solana'?name===address:name.toLowerCase()===address.toLowerCase())||name.toLowerCase()===String(item.name||'').trim().toLowerCase();
+        return (address&&(item.network==='solana'?name===address:name.toLowerCase()===address.toLowerCase()))||name.toLowerCase()===String(item.name||'').trim().toLowerCase();
       });
       cache.set(id,wallet?walletProfileKey(wallet):`other:${String(tx.source||'').startsWith('exchange-')?tx.source:''}:${tx.network||''}:${name||tx.source}`.toLowerCase());
     }
@@ -626,7 +612,8 @@ function walletChoices(){
   // A coin profile names the wallet; token profiles of the same address share its entry.
   for(const wallet of [...db.wallets].sort((a,b)=>Boolean(a.tokenAddress)-Boolean(b.tokenAddress))){
     const key=walletProfileKey(wallet);
-    if(!choices.has(key))choices.set(key,{key,kind:'wallet',name:wallet.name,detail:`${walletProfileNetwork(wallet)?.name||wallet.network} · ${shortAddress(wallet.address)}`,title:wallet.address,count:0});
+    if(!choices.has(key))choices.set(key,isImportedWallet(wallet)?{key,kind:'imported',name:wallet.name,detail:wallet.origin||'Imported wallet',title:wallet.description||'',count:0,wallet}
+      :{key,kind:'wallet',name:wallet.name,detail:`${walletProfileNetwork(wallet)?.name||wallet.network} · ${shortAddress(wallet.address)}`,title:wallet.address,count:0,wallet});
   }
   for(const sync of db.walletSyncs){
     const network=syncNetwork(sync);if(!network)continue;
@@ -636,13 +623,13 @@ function walletChoices(){
   for(const tx of db.transactions){
     const key=keyOf(tx);
     if(!choices.has(key)){
-      const exchange=String(tx.source||'').startsWith('exchange-')||key.startsWith('exchange:');
+      const exchange=/^(exchange|imported|other):/.test(key)&&!tx.network;
       choices.set(key,key===NO_WALLET?{key,kind:'none',name:'No wallet',detail:'Entered without a wallet',title:'',count:0}
-        :{key,kind:exchange?'exchange':'wallet',name:exchange?String(tx.wallet||walletSourceName(tx)):tx.network&&tx.wallet?shortAddress(tx.wallet):walletSourceName(tx),detail:exchange?'Exchange':tx.network||'Wallet',title:String(tx.wallet||''),count:0});
+        :{key,kind:exchange?'imported':'wallet',name:exchange?String(tx.wallet||walletSourceName(tx)):tx.network&&tx.wallet?shortAddress(tx.wallet):walletSourceName(tx),detail:exchange?(key.startsWith('exchange:')?'Exchange':'Imported wallet'):tx.network||'Wallet',title:String(tx.wallet||''),count:0});
     }
     choices.get(key).count++;
   }
-  const order={wallet:0,exchange:1,none:2};
+  const order={wallet:0,imported:1,none:2};
   return [...choices.values()].sort((a,b)=>order[a.kind]-order[b.kind]);
 }
 // The chosen wallet is remembered for this browser tab, so both pages show the same one.
@@ -658,11 +645,11 @@ function transactionsOfWallet(rows,choice){
 function walletChooserHtml(choices,chosen,total){
   const count=(kind,word)=>{const n=choices.filter(choice=>choice.kind===kind).length;return n||kind==='wallet'?`${n} ${word}${n===1?'':'s'}`:''};
   const card=(index,name,detail,number,active,title='')=>`<button type="button" class="wallet-choice${active?' active':''}" aria-pressed="${active}" data-wallet-index="${index}" title="${esc(title)}" onclick="chooseWalletView(this)"><b>${esc(name)}</b><small>${esc(detail)}</small><span>${number.toLocaleString('en-US')} transaction${number===1?'':'s'}</span></button>`;
-  return `<section class="card wallet-chooser" aria-label="Choose a wallet"><div class="head"><div><h2>Choose a wallet</h2><div class="small">You have <b>${[count('wallet','wallet'),count('exchange','exchange')].filter(Boolean).join(' and ')}</b> in your subledger. Click one to see only its transactions.</div></div></div>
-  <div class="wallet-choices">${card(-1,'All wallets',page==='wallets'?'Wallet and exchange activity':'Every transaction',total,!chosen)}${choices.map((choice,index)=>card(index,choice.name,choice.detail,choice.count,choice===chosen,choice.title)).join('')}</div></section>`;
+  return `<section class="card wallet-chooser" aria-label="Choose a wallet"><div class="head"><div><h2>Choose a wallet</h2><div class="small">You have <b>${[count('wallet','blockchain wallet'),count('imported','imported wallet')].filter(Boolean).join(' and ')}</b> in your subledger. Click one to see only its transactions.</div></div></div>
+  <div class="wallet-choices">${card(-1,'All wallets','Every transaction',total,!chosen)}${choices.map((choice,index)=>card(index,choice.name,choice.detail,choice.count,choice===chosen,choice.title)).join('')}</div></section>`;
 }
 function chooseWalletView(button){
-  const choice=button?walletChoices().filter(item=>page!=='wallets'||item.kind!=='none')[Number(button.dataset.walletIndex)]:null;
+  const choice=button?walletChoices()[Number(button.dataset.walletIndex)]:null;
   if(choice)sessionStorage.setItem(WALLET_VIEW_KEY,choice.key);else sessionStorage.removeItem(WALLET_VIEW_KEY);
   // Redraw for the new wallet, keeping the other filters as they were.
   const filters=[...document.querySelectorAll('.filter-grid input,.filter-grid select')].filter(el=>el.value).map(el=>[el.id,el.value]);
@@ -673,8 +660,7 @@ function chooseWalletView(button){
     if(el&&(el.tagName!=='SELECT'||[...el.options].some(option=>option.value===value))){el.value=value;last=el}
   }
   last?.dispatchEvent(new Event('input'));
-  if(page==='wallets'&&button)document.getElementById('walletActivity')?.scrollIntoView({behavior:'smooth',block:'start'});
-  else document.querySelector('.wallet-choice.active')?.focus({preventScroll:true});
+  document.querySelector('.wallet-choice.active')?.focus({preventScroll:true});
 }
 function transactions(){
   const choices=walletChoices(),chosen=chosenWallet(choices),scoped=transactionsOfWallet(db.transactions,chosen);
@@ -795,21 +781,6 @@ function setTransactionTab(tab){
   render();
 }
 
-function parseCSV(text){
-  const rows=[];let row=[],cell='',quoted=false;
-  for(let i=0;i<text.length;i++){const c=text[i],n=text[i+1];
-    if(c==='"'&&quoted&&n==='"'){cell+='"';i++}
-    else if(c==='"'){quoted=!quoted}
-    else if(c===','&&!quoted){row.push(cell);cell=''}
-    else if((c==='\n'||c==='\r')&&!quoted){if(c==='\r'&&n==='\n')i++;row.push(cell);if(row.some(x=>x.trim()))rows.push(row);row=[];cell=''}
-    else cell+=c;
-  }
-  row.push(cell);if(row.some(x=>x.trim()))rows.push(row);
-  if(rows.length<2)throw Error('The CSV appears to be empty.');
-  const headers=rows.shift().map(h=>h.trim().toLowerCase().replace(/[^a-z0-9]/g,''));
-  return rows.map(r=>Object.fromEntries(headers.map((h,i)=>[h,(r[i]||'').trim()])));
-}
-function pick(o,names){for(const n of names){if(o[n]!==undefined&&o[n]!=='')return o[n]}return ''}
 function dateFromAny(v){if(!v)return new Date().toISOString().slice(0,10);if(/^\d{10,13}$/.test(v)){let x=Number(v);if(v.length===13)x=Math.floor(x/1000);return new Date(x*1000).toISOString().slice(0,10)}let d=new Date(v);return isNaN(d)?String(v).slice(0,10):d.toISOString().slice(0,10)}
 function importFingerprint(tx){
   const hash=String(tx.txHash||'').trim().toLowerCase();
@@ -1103,258 +1074,6 @@ function bookWalletHistory(address,chainId,fetched,extra={}){
     throw Error(`This wallet has ${fetched.records.length} records, more than this browser can store (about 5 MB for the whole workspace). Nothing was saved. Remove fake tokens or old data first, or use the server version of the subledger for large wallets.`);
   }
   return {added,already,imported,sync,id};
-}
-const explorerCsvState={files:[]};
-const csvFileId=file=>`${file.name}|${file.size}|${file.lastModified}`;
-const csvNetworkBySymbol={BNB:56,POL:137,MATIC:137,AVAX:43114};
-function setExplorerCsvStatus(html,tone=''){explorerCsvState.message=html;explorerCsvState.tone=tone;const el=document.getElementById('explorerCsvStatus');if(el){el.className=`sync-message ${tone}`;el.innerHTML=html}}
-function explorerCsvFileRow(file,index){
-  const count=file.kind?(file.total===0?'Empty: no transfers':`${file.rows.length} row${file.rows.length===1?'':'s'}`):'Skipped';
-  const note=file.kind&&file.noContract?` <small>${file.noContract} row${file.noContract===1?'':'s'} without a token contract were skipped: export from the wallet's Token Transfers tab</small>`:'';
-  const other=file.otherWallet?` <small>Belongs to another wallet, ${esc(shortAddress(file.wallet))}: it will not be imported with this one</small>`:'';
-  return `<li class="${file.kind&&!file.otherWallet?'done':'bad'}"><span title="${esc(file.name)}">${esc(file.name)}</span><span>${esc(file.label)}${note}${other}</span><b>${file.otherWallet?'Other wallet':count}</b><button type="button" class="link-button" onclick="removeExplorerCsvFile(${index})" aria-label="Remove ${esc(file.name)}">Remove</button></li>`;
-}
-function renderExplorerCsvFiles(){
-  const list=document.getElementById('explorerCsvFiles');if(!list)return;
-  list.innerHTML=explorerCsvState.files.map(explorerCsvFileRow).join('');
-}
-function removeExplorerCsvFile(index){explorerCsvState.files.splice(index,1);renderExplorerCsvFiles();checkExplorerCsvFiles()}
-// Files picked in several goes are kept together; picking the same file again replaces it.
-async function previewExplorerCsv(){
-  const input=document.getElementById('explorerCsv');
-  const files=[...(input?.files||[])];
-  for(const file of files){
-    let parsed;
-    try{parsed=WalletSync.parseExplorerCsv(await file.text())}catch(error){parsed={kind:null,label:'Could not read this file',rows:[]}}
-    const entry={id:csvFileId(file),name:file.name,...parsed};
-    entry.wallet=WalletSync.csvFileWallet(entry);
-    const at=explorerCsvState.files.findIndex(item=>item.id===entry.id||item.name===entry.name);
-    if(at>=0)explorerCsvState.files[at]=entry;else explorerCsvState.files.push(entry);
-  }
-  if(input)input.value='';
-  checkExplorerCsvFiles();
-}
-// ---- Which wallet the CSV files go into: one of the saved wallets, or a new one ----
-// Saved wallets that a block-explorer export can belong to (EVM network coin profiles).
-function csvEvmWallets(){
-  return db.wallets.filter(wallet=>!wallet.tokenAddress&&WalletSync.NETWORKS.some(network=>network.id===wallet.network)&&/^0x[a-fA-F0-9]{40}$/.test(wallet.address||''));
-}
-function csvWalletNetwork(wallet){return WalletSync.NETWORKS.find(network=>network.id===wallet.network)}
-function csvWalletTxCount(wallet){const account=`${wallet.network}:${String(wallet.address).toLowerCase()}`;return db.transactions.filter(tx=>tx.accountId===account).length}
-function csvSelectedWallet(){
-  const target=explorerCsvState.target;
-  return target&&target!=='new'?csvEvmWallets().find(wallet=>String(wallet.id)===String(target))||null:null;
-}
-// The wallet most of the chosen files belong to.
-function csvFilesWallet(){
-  const weight={};
-  for(const file of explorerCsvState.files)if(file.kind&&file.wallet)weight[file.wallet]=(weight[file.wallet]||0)+Math.max(1,file.rows.length);
-  return Object.entries(weight).sort((a,b)=>b[1]-a[1])[0]?.[0]||'';
-}
-// The address the files are imported for: the chosen wallet's, or the new wallet's.
-function explorerCsvTarget(){
-  const chosen=csvSelectedWallet();
-  if(chosen)return chosen.address.toLowerCase();
-  const typed=String(explorerCsvState.wallet||'').trim().toLowerCase();
-  return /^0x[a-f0-9]{40}$/.test(typed)?typed:csvFilesWallet();
-}
-// Until the person picks a wallet themselves, follow the files: their saved wallet if there is one, else a new wallet.
-function autoPickCsvWallet(){
-  if(explorerCsvState.locked||!explorerCsvState.files.length)return false;
-  const address=csvFilesWallet();if(!address)return false;
-  const symbol=explorerCsvState.files.filter(file=>file.kind&&file.wallet===address).map(file=>file.nativeSymbol).find(Boolean);
-  const chainId=symbol&&csvNetworkBySymbol[symbol]?csvNetworkBySymbol[symbol]:1;
-  const matches=csvEvmWallets().filter(wallet=>wallet.address.toLowerCase()===address);
-  const match=matches.find(wallet=>csvWalletNetwork(wallet)?.chainId===chainId)||matches[0];
-  const before=JSON.stringify([explorerCsvState.target,explorerCsvState.wallet,explorerCsvState.chainId]);
-  if(match){explorerCsvState.target=String(match.id)}
-  else{explorerCsvState.target='new';explorerCsvState.wallet=address;explorerCsvState.chainId=String(chainId)}
-  return before!==JSON.stringify([explorerCsvState.target,explorerCsvState.wallet,explorerCsvState.chainId]);
-}
-function csvWalletPickHtml(){
-  const wallets=csvEvmWallets();
-  if(explorerCsvState.target===undefined)explorerCsvState.target=wallets.length?String(wallets[0].id):'new';
-  const chosen=csvSelectedWallet();
-  if(!chosen)explorerCsvState.target='new';
-  const options=wallets.map(wallet=>{const network=csvWalletNetwork(wallet),count=csvWalletTxCount(wallet);return `<option value="${wallet.id}" ${chosen&&chosen.id===wallet.id?'selected':''}>${esc(wallet.name||'Unnamed wallet')} · ${esc(shortAddress(wallet.address))} · ${esc(network.name)} · ${count} transaction${count===1?'':'s'}</option>`}).join('');
-  const networkOptions=WalletSync.NETWORKS.map(network=>`<option value="${network.chainId}" ${String(network.chainId)===String(explorerCsvState.chainId||1)?'selected':''}>${esc(network.name)}</option>`).join('');
-  const overview=wallets.length?`You have <b>${wallets.length} wallet${wallets.length===1?'':'s'}</b>: ${wallets.map(wallet=>esc(wallet.name||shortAddress(wallet.address))).join(', ')}.`:'You have no wallets yet: create one for these files.';
-  const details=chosen
-    ?`<div class="csv-wallet-chosen"><span><small>Address</small><b>${esc(chosen.address)}</b></span><span><small>Network</small><b>${esc(csvWalletNetwork(chosen).name)}</b></span></div>`
-    :`<div class="csv-new-wallet"><div class="field"><label for="explorerCsvName">New wallet name</label><input id="explorerCsvName" placeholder="e.g. Main wallet, Trading, Cold storage" autocomplete="off" value="${esc(explorerCsvState.newName||'')}" oninput="explorerCsvState.newName=this.value"></div><div class="field"><label for="explorerCsvWallet">Wallet address</label><input id="explorerCsvWallet" placeholder="0x… (filled in from the files)" autocomplete="off" value="${esc(explorerCsvState.wallet||'')}" oninput="explorerCsvState.wallet=this.value;explorerCsvState.locked=true;checkExplorerCsvFiles()"></div><div class="field"><label for="explorerCsvNetwork">Network</label><select id="explorerCsvNetwork" onchange="explorerCsvState.chainId=this.value;explorerCsvState.locked=true;checkExplorerCsvFiles()">${networkOptions}</select></div></div>`;
-  return `<div class="field"><label for="explorerCsvTarget">Import into wallet</label><select id="explorerCsvTarget" onchange="chooseCsvWallet(this.value)">${options}<option value="new" ${chosen?'':'selected'}>+ Create a new wallet</option></select></div><p class="small csv-wallet-overview">${overview} <a href="wallets.html">Manage wallets</a></p>${details}`;
-}
-function renderCsvWalletPick(){const box=document.getElementById('csvWalletPick');if(box)box.innerHTML=csvWalletPickHtml()}
-function chooseCsvWallet(value){
-  explorerCsvState.target=value;explorerCsvState.locked=true;
-  if(value==='new'&&!explorerCsvState.wallet)explorerCsvState.wallet=csvFilesWallet();
-  renderCsvWalletPick();checkExplorerCsvFiles();
-}
-function checkExplorerCsvFiles(){
-  setExplorerCsvStatus('');
-  if(autoPickCsvWallet())renderCsvWalletPick();
-  const wallet=explorerCsvTarget();
-  const chosen=csvSelectedWallet();
-  const walletName=chosen?`<b>${esc(chosen.name||shortAddress(chosen.address))}</b>`:esc(shortAddress(wallet));
-  for(const file of explorerCsvState.files)file.otherWallet=Boolean(wallet&&file.kind&&file.wallet&&file.wallet!==wallet);
-  renderExplorerCsvFiles();
-  if(!explorerCsvState.files.length)return;
-  const usable=explorerCsvState.files.filter(file=>file.kind&&!file.otherWallet);
-  const others=explorerCsvState.files.filter(file=>file.otherWallet);
-  const otherNote=others.length?`<b>${others.length} file${others.length===1?' belongs':'s belong'} to another wallet</b> (${[...new Set(others.map(file=>esc(shortAddress(file.wallet))))].join(', ')}) and will be left out, so each wallet's books stay separate. Import ${others.length===1?'it':'them'} afterwards into ${others.length===1?'its':'their'} own wallet. `:'';
-  const missing=['txlist','tokentx'].filter(kind=>!usable.some(file=>file.kind===kind)).map(kind=>WalletSync.CSV_KINDS[kind]);
-  if(!usable.length)setExplorerCsvStatus(others.length?`${otherNote}No file belongs to ${walletName}: pick the wallet these files are from, or create a new one.`:'None of these files is a block-explorer export. Download them from the explorer tabs as described above.','error');
-  else if(missing.length)setExplorerCsvStatus(`${otherNote}You can add more files: choose files again and they are added to this list. If the wallet has any, also add the <b>${missing.join('</b> and <b>')}</b> export${missing.length===1?'':'s'}, or the balances will not be complete.`,'warn');
-  else setExplorerCsvStatus(`${otherNote}${usable.length} file${usable.length===1?'':'s'} ready for ${walletName}. Press <b>Import wallet CSV</b>.`,others.length?'warn':'');
-}
-async function importExplorerCsv(){
-  checkExplorerCsvFiles();
-  let chosen=csvSelectedWallet(),address,chainId;
-  if(chosen){address=chosen.address;chainId=csvWalletNetwork(chosen).chainId}
-  else{
-    address=String(explorerCsvState.wallet||'').trim();chainId=Number(explorerCsvState.chainId||1);
-    const name=String(explorerCsvState.newName||'').trim();
-    if(!name){setExplorerCsvStatus('Give the new wallet a name, for example <b>Main wallet</b>.','error');document.getElementById('explorerCsvName')?.focus();return}
-    if(!/^0x[a-fA-F0-9]{40}$/.test(address)){setExplorerCsvStatus('Enter the new wallet address: 0x followed by 40 characters.','error');return}
-  }
-  const usable=explorerCsvState.files.filter(file=>file.kind&&!file.otherWallet);
-  if(!usable.length){setExplorerCsvStatus(explorerCsvState.files.length?'None of the chosen files belongs to this wallet. Pick the wallet these files are from, or create a new one.':'Choose the CSV files you downloaded from the block explorer first.','error');return}
-  const network=WalletSync.networkByChain(chainId);
-  const symbol=usable.map(file=>file.nativeSymbol).find(Boolean);
-  if(symbol&&symbol!==network.nativeAsset&&!(symbol==='MATIC'&&network.nativeAsset==='POL')){setExplorerCsvStatus(`These files are in ${esc(symbol)}, but ${esc(network.name)} uses ${esc(network.nativeAsset)}. ${chosen?'Pick a wallet on the network the files came from.':'Pick the network the files came from.'}`,'error');return}
-  const datasets=WalletSync.csvDatasets(usable);
-  const fetched=WalletSync.normalizeHistory(datasets,{address,chainId,hiddenContracts:hiddenContractsFor(chainId)});
-  fetched.datasetCounts=Object.fromEntries(Object.entries(datasets).filter(([,rows])=>rows.length).map(([kind,rows])=>[kind,rows.length]));
-  if(!fetched.records.length){setExplorerCsvStatus('No movements for this wallet were found in these files. Check the wallet.','error');return}
-  // A new wallet is saved with its name; the same address on the same network is never saved twice.
-  if(!chosen){
-    chosen=csvEvmWallets().find(wallet=>wallet.network===network.id&&wallet.address.toLowerCase()===address.toLowerCase());
-    if(!chosen){
-      const id=Math.max(0,...db.wallets.map(wallet=>Number(wallet.id)||0))+1;
-      chosen={id,name:String(explorerCsvState.newName).trim(),token:network.nativeAsset,network:network.id,address,tokenAddress:'',decimals:18};
-      db.wallets.push(chosen);
-    }
-  }
-  let booked;
-  try{booked=bookWalletHistory(address,chainId,fetched,{csvImportedAt:new Date().toISOString()})}catch(error){setExplorerCsvStatus(esc(error.message),'error');return}
-  const {added,already,imported,sync}=booked;const stats=fetched.stats;
-  // Files of other wallets stay in the list, ready to import next.
-  explorerCsvState.files=explorerCsvState.files.filter(file=>file.otherWallet);
-  const leftOver=explorerCsvState.files.length;
-  explorerCsvState.target=String(chosen.id);explorerCsvState.locked=false;explorerCsvState.newName='';explorerCsvState.wallet='';
-  const summary=`Imported ${fetched.records.length} records into <b>${esc(chosen.name||shortAddress(address))}</b> (${esc(shortAddress(address))}, ${esc(network.name)}): <b>${added} new</b>, ${already} already in the software.${stats.failed?` ${stats.failed} failed transaction${stats.failed===1?' was':'s were'} booked as gas fee only.`:''}${stats.zeroValue?` ${stats.zeroValue} zero-value transfer${stats.zeroValue===1?' was':'s were'} left out: these are address-poisoning attempts.`:''}${stats.unrelated?` ${stats.unrelated} row${stats.unrelated===1?' that does':'s that do'} not involve this wallet ${stats.unrelated===1?'was':'were'} left out.`:''}${leftOver?` The ${leftOver} file${leftOver===1?'':'s'} of another wallet ${leftOver===1?'is':'are'} still listed: check the wallet below and press Import wallet CSV again.`:''}`;
-  for(const file of explorerCsvState.files)file.otherWallet=false;
-  autoPickCsvWallet();
-  render();
-  setExplorerCsvStatus(`${summary} <a href="sync.html">Open Wallet Sync</a> to compare with on-chain balances and review fake tokens.`,'ok');
-  const fake=new Set(fakeCandidatesFor(sync).filter(item=>item.verdict==='likely').map(item=>item.contract));
-  const toPrice=imported.filter(tx=>!tx.nft&&!fake.has(String(tx.tokenContract||'').toLowerCase()));
-  if(toPrice.length)await updateImportedPrices(toPrice,'explorerCsvPriceStatus',`Fetching prices for ${toPrice.length} new records…`);
-}
-function csvNumber(value){
-  const raw=String(value??'').trim().replace(/^\((.*)\)$/,'-$1').replace(/[,$\s]/g,'');
-  const match=raw.match(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i);
-  const number=match?Number(match[0]):NaN;
-  return Number.isFinite(number)?number:NaN;
-}
-function exchangeType(value,amount=0){
-  const type=String(value||'').trim().toLowerCase();
-  if(/\b(buy|purchase)\b/.test(type))return'Buy';
-  if(/\b(sell|sale)\b/.test(type))return'Sell';
-  if(/\b(reward|staking|airdrop|mining|interest|earn)\b/.test(type))return'Reward';
-  if(/\b(deposit|receive|received)\b/.test(type))return'Deposit';
-  if(/\b(withdraw|send|sent)\b/.test(type))return'Withdrawal';
-  if(/\b(convert|conversion|transfer|trade|swap)\b/.test(type))return'Transfer';
-  return amount<0?'Withdrawal':'Deposit';
-}
-function krakenAsset(value){
-  const asset=String(value||'').trim().toUpperCase();
-  const aliases={XXBT:'BTC',XBT:'BTC',XETH:'ETH',XXDG:'DOGE',XDG:'DOGE',XXRP:'XRP',XXLM:'XLM',XLTC:'LTC',ZUSD:'USD',ZEUR:'EUR',ZGBP:'GBP',ZCAD:'CAD',ZAUD:'AUD'};
-  return aliases[asset]||asset;
-}
-function binanceMarket(value){
-  const market=String(value||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
-  const quotes=['FDUSD','USDT','USDC','BUSD','TUSD','USDP','USD','EUR','GBP','AUD','BTC','ETH','BNB','BRL','TRY'];
-  const quote=quotes.find(item=>market.endsWith(item));
-  if(!quote||market.length<=quote.length)return null;
-  return{asset:market.slice(0,-quote.length),quote};
-}
-function mapExchangeCSVRow(provider,row,index){
-  const dateValue=pick(row,['timestamp','utctime','dateutc','time','date','createdat']);
-  const parsedDate=dateValue?dateFromAny(dateValue):'';
-  const validDate=/^\d{4}-\d{2}-\d{2}$/.test(parsedDate)&&!Number.isNaN(new Date(`${parsedDate}T00:00:00Z`).getTime());
-  const assetValue=pick(row,['asset','coin','currency','symbol']);
-  const qtyValue=pick(row,['quantitytransacted','quantity','amount','change','vol']);
-  const priceValue=pick(row,['spotpriceattransaction','unitprice','price','rate']);
-  const feeValue=pick(row,['fees','fee','commission','feesandorspread','feesandspread','transactionfee']);
-  const transactionId=pick(row,['transactionid','tradeid','txid','txhash','id','refid']);
-  const rawType=provider==='kraken'&&String(pick(row,['type'])).toLowerCase()==='trade'
-    ?pick(row,['subtype','type'])
-    :pick(row,['transactiontype','operation','type','subtype']);
-  const note=pick(row,['notes','remark','description','details','misc']);
-  const out=[];
-  if(provider==='coinbase'){
-    const asset=String(assetValue||'').trim().toUpperCase(),qty=csvNumber(qtyValue),type=exchangeType(rawType,qty);
-    if(!validDate||!asset||!Number.isFinite(qty)||qty===0)return[];
-    let price=csvNumber(priceValue);
-    const subtotal=csvNumber(pick(row,['subtotal','total']));
-    if((!Number.isFinite(price)||price<=0)&&Number.isFinite(subtotal)&&qty!==0)price=Math.abs(subtotal/qty);
-    const currency=String(pick(row,['currency','subtotalcurrency','pricecurrency'])||'USD').toUpperCase();
-    const fee=csvNumber(feeValue),conversion=/convert/i.test(rawType);
-    out.push({date:parsedDate,asset,type,qty:Math.abs(qty),price:Number.isFinite(price)&&price>0?price:0,priceCurrency:currency,fee:Number.isFinite(fee)?Math.abs(fee):0,feeCurrency:currency,priceSource:'Coinbase CSV',notes:`Coinbase ${rawType||type}${conversion?'; possible taxable conversion needs both legs':''}${note?`; ${note}`:''}`,txHash:transactionId,source:'exchange-coinbase',wallet:'Coinbase',accountId:'exchange:coinbase'});
-  }else if(provider==='binance'&&(row.utctime!==undefined||row.operation!==undefined)){
-    const asset=String(pick(row,['coin','asset','currency'])).trim().toUpperCase(),qty=csvNumber(pick(row,['change','amount','quantity']));
-    if(!validDate||!asset||!Number.isFinite(qty)||qty===0)return[];
-    const type=exchangeType(rawType,qty);
-    out.push({date:parsedDate,asset,type,qty:Math.abs(qty),price:0,priceCurrency:'USD',priceSource:'Binance account CSV',fee:0,notes:`Binance ${rawType||type}${note?`; ${note}`:''}`,txHash:transactionId,source:'exchange-binance',wallet:'Binance',accountId:'exchange:binance'});
-  }else if(provider==='binance'){
-    const market=binanceMarket(pick(row,['market','pair']));
-    const side=pick(row,['type','side']),asset=String(assetValue||market?.asset||'').trim().toUpperCase();
-    const qty=csvNumber(pick(row,['executed','executedqty','amount','quantity'])),price=csvNumber(priceValue);
-    if(!validDate||!asset||!Number.isFinite(qty)||qty===0)return[];
-    const quote=market?.quote||String(pick(row,['quoteasset','currency'])||'USDT').toUpperCase();
-    const quoteCurrency=['USDT','USDC','BUSD','FDUSD','TUSD'].includes(quote)?'USD':quote;
-    const priceCurrency=quoteCurrency===db.settings.currency?db.settings.currency:'USD';
-    const usablePrice=quoteCurrency===db.settings.currency||(['USDT','USDC','BUSD','FDUSD','TUSD'].includes(quote)&&db.settings.currency==='USD');
-    const fee=csvNumber(feeValue),feeAsset=String(pick(row,['feecoin','feeasset'])).toUpperCase();
-    const fiatFee=['USD','EUR','GBP','AUD','CAD','PKR','USDT','USDC','BUSD','FDUSD','TUSD'].includes(feeAsset);
-    out.push({date:parsedDate,asset,type:exchangeType(side,qty),qty:Math.abs(qty),price:usablePrice&&Number.isFinite(price)&&price>0?price:0,priceCurrency,priceSource:'Binance trade CSV',fee:Number.isFinite(fee)?Math.abs(fee):0,feeAsset:feeAsset&&!fiatFee?feeAsset:undefined,feeCurrency:fiatFee?(feeAsset.startsWith('USD')||['USDT','USDC','BUSD','FDUSD','TUSD'].includes(feeAsset)?'USD':feeAsset):undefined,notes:`Binance ${side||'trade'} CSV${!usablePrice?'; quote currency requires conversion before using price':''}${note?`; ${note}`:''}`,txHash:transactionId,source:'exchange-binance',wallet:'Binance',accountId:'exchange:binance'});
-  }else if(provider==='kraken'){
-    const asset=krakenAsset(assetValue),qty=csvNumber(qtyValue),typeText=String(rawType||'').toLowerCase();
-    if(!validDate||!asset||['USD','EUR','GBP','AUD','CAD','PKR'].includes(asset)||!Number.isFinite(qty)||qty===0)return[];
-    const type=exchangeType(typeText,qty),fee=csvNumber(feeValue),price=csvNumber(priceValue);
-    out.push({date:parsedDate,asset,type,qty:Math.abs(qty),price:Number.isFinite(price)&&price>0?Math.abs(price):0,priceCurrency:String(pick(row,['quote','currency'])||'USD').toUpperCase(),priceSource:'Kraken ledger CSV',fee:Number.isFinite(fee)?Math.abs(fee):0,feeAsset:Number.isFinite(fee)&&fee!==0?asset:undefined,notes:`Kraken ${typeText||type}; review paired trade legs${note?`; ${note}`:''}`,txHash:transactionId,source:'exchange-kraken',wallet:'Kraken',accountId:'exchange:kraken'});
-  }else{
-    const asset=String(assetValue||'').trim().toUpperCase(),qty=csvNumber(qtyValue),price=csvNumber(priceValue),fee=csvNumber(feeValue);
-    if(!validDate||!asset||!Number.isFinite(qty)||qty===0)return[];
-    const currency=String(pick(row,['currency','pricecurrency','quotecurrency'])||db.settings.currency).toUpperCase(),feeAsset=String(pick(row,['feeasset','feecurrency'])).toUpperCase();
-    const type=exchangeType(rawType,qty);
-    const usablePrice=currency===db.settings.currency;
-    out.push({date:parsedDate,asset,type,qty:Math.abs(qty),price:usablePrice&&Number.isFinite(price)&&price>0?price:0,priceCurrency:db.settings.currency,priceSource:`${provider} CSV`,fee:Number.isFinite(fee)?Math.abs(fee):0,feeAsset:feeAsset&&!['USD','EUR','GBP','AUD','CAD','PKR'].includes(feeAsset)?feeAsset:undefined,feeCurrency:feeAsset&&['USD','EUR','GBP','AUD','CAD','PKR'].includes(feeAsset)?feeAsset:currency,notes:`Imported ${provider} CSV${!usablePrice?'; quote currency requires conversion before using price':''}${note?`; ${note}`:''}`,txHash:transactionId,source:`exchange-${provider}`,wallet:provider,accountId:`exchange:${provider}`});
-  }
-  return out.map(tx=>({...tx,sourceKey:tx.txHash?`${tx.source}:${String(tx.txHash).toLowerCase()}:${tx.asset}`:`${tx.source}:row:${index}:${tx.date}:${tx.asset}:${tx.qty}`}));
-}
-async function importExchangeCSV(){
-  const file=document.getElementById('exchangeCsv')?.files?.[0],provider=document.getElementById('exchangeProvider')?.value;
-  const status=document.getElementById('exchangeImportStatus');
-  if(!file){status.textContent='Choose an exchange CSV file first.';return}
-  try{
-    const records=parseCSV(await file.text()),transactions=[];
-    let invalid=0;
-    records.forEach((row,index)=>{
-      const mapped=mapExchangeCSVRow(provider,row,index);
-      if(mapped.length)transactions.push(...mapped);else invalid++;
-    });
-    if(!transactions.length)throw Error('No supported transaction rows were found. Check the selected exchange and CSV headers.');
-    const start=db.transactions.length;let added=0,duplicates=0;
-    for(const tx of transactions){if(addImported(tx))added++;else duplicates++}
-    const imported=db.transactions.slice(start);
-    postPendingTransactions(imported);save();render();
-    const nextStatus=document.getElementById('exchangeImportStatus');
-    const message=`${provider} import complete: ${added} added, ${duplicates} duplicates skipped${invalid?`, ${invalid} unsupported rows ignored`:''}.`;
-    if(nextStatus)nextStatus.textContent=message;
-    await updateImportedPrices(imported,'exchangeImportStatus',message);
-  }catch(error){status.textContent=`Exchange CSV import failed: ${error.message}`}
 }
 const evmNetworks=WalletSync.NETWORKS;
 // ---- Wallet Sync page -------------------------------------------------------
@@ -1752,6 +1471,14 @@ function syncStepFake(sync){
   const hiddenSection=hidden.length?`<details class="cause-card"><summary><span><b>Removed tokens</b> <span class="tag">${hidden.length}</span></span><small>Hidden from syncs and balances. Restore one if it was real.</small></summary><div class="tablewrap"><table><thead><tr><th>TOKEN</th><th>CONTRACT</th><th>RECORDS</th><th>REMOVED</th><th></th></tr></thead><tbody>${hiddenRows}</tbody></table></div></details>`:'';
   return `${restoreBanner}${summary}${tokenSection}${poisonSection}${hiddenSection}`;
 }
+const syncStepHead=(n,title,text,actions='')=>`<div class="section-heading sync-step-head"><div><span class="section-eyebrow">STEP ${n}</span><h2>${title}</h2><p class="small">${text}</p></div><div class="row">${actions}</div></div>`;
+// Steps 2 to 4 of a synced wallet: shown on Wallet Sync and on the opened wallet.
+function syncStepsHtml(sync){
+  return `
+  <section class="card section" id="step-balances">${syncStepHead(2,'Real tokens: software vs API balance','The network coin and every token not flagged as fake: the balance in the software, the live API (on-chain) balance, and the difference.',`<button type="button" class="btn" onclick="checkWalletBalances('${sync.id}')">Check balances</button>`)}<p id="balanceStatus" class="small" aria-live="polite"></p>${syncStepBalances(sync)}</section>
+  <section class="card section" id="step-fix">${syncStepHead(3,'Fix differences','Find what is causing each difference and fix it with one click. Every change reverses posted journal entries for audit.',`<button type="button" class="btn sync-busy-disable" onclick="findDifferenceCauses('${sync.id}')">Find causes</button>`)}${syncStepFix(sync)}</section>
+  <section class="card section" id="step-fake">${syncStepHead(4,'Fake tokens and fake transactions','Scam tokens and address-poisoning transfers, kept apart from your real tokens. Check each transaction, then confirm and reconcile it as fake, or remove the token.')}${syncStepFake(sync)}</section>`;
+}
 function walletSync(){
   if(syncState.selected&&!syncRecord(syncState.selected))syncState.selected=null;
   if(!syncState.selected&&db.walletSyncs.length)syncState.selected=db.walletSyncs[db.walletSyncs.length-1].id;
@@ -1765,15 +1492,11 @@ function walletSync(){
     const checked=item.onchain?WalletSync.compareBalances(WalletSync.softwareBalances(db.transactions,item.address,item.chainId),storedBalances(item)).filter(row=>!flaggedHere.has(row.key)):[];
     const diffCount=checked.filter(row=>row.status==='difference').length;
     const state=!item.onchain?statusBadge('Not checked','unavailable'):diffCount?statusBadge(`${diffCount} difference${diffCount===1?'':'s'}`,'warning'):statusBadge('Balanced','complete');
-    return `<tr class="${item.id===syncState.selected?'selected-row':''}"><td><a href="${network.explorer}/address/${esc(item.address)}" target="_blank" rel="noopener" class="sync-address-link" title="${esc(item.address)}">${esc(item.address.slice(0,8))}…${esc(item.address.slice(-6))}</a><small class="sync-meta">${esc(network.name)}</small></td><td>${records}</td><td>${item.lastSyncedAt?new Date(item.lastSyncedAt).toLocaleString():item.csvImportedAt?`CSV import, ${new Date(item.csvImportedAt).toLocaleString()}`:'—'}</td><td>${state}</td><td><div class="table-actions">${item.id===syncState.selected?'<span class="tag">Selected</span>':`<button type="button" class="btn alt" onclick="selectSyncedWallet('${item.id}')">Select</button>`}<button type="button" class="btn alt sync-busy-disable" onclick="resyncWallet('${item.id}')">Re-sync</button><button type="button" class="link" onclick="forgetSyncedWallet('${item.id}')">Remove</button></div></td></tr>`;
+    return `<tr class="${item.id===syncState.selected?'selected-row':''}"><td><a href="${network.explorer}/address/${esc(item.address)}" target="_blank" rel="noopener" class="sync-address-link" title="${esc(item.address)}">${esc(item.address.slice(0,8))}…${esc(item.address.slice(-6))}</a><small class="sync-meta">${esc(network.name)}</small></td><td>${records}</td><td>${item.lastSyncedAt?new Date(item.lastSyncedAt).toLocaleString():item.csvImportedAt?`CSV import, ${new Date(item.csvImportedAt).toLocaleString()}`:'—'}</td><td>${state}</td><td><div class="table-actions">${item.id===syncState.selected?'<span class="tag">Selected</span>':`<button type="button" class="btn alt" onclick="selectSyncedWallet('${item.id}')">Select</button>`}<button type="button" class="btn alt sync-busy-disable" onclick="resyncWallet('${item.id}')">Re-sync</button><a class="btn alt" href="wallets.html#wallet=${encodeURIComponent(walletKeyCase(`${network.id}:${item.address}`))}">Open</a><button type="button" class="link" onclick="forgetSyncedWallet('${item.id}')">Remove</button></div></td></tr>`;
   }).join('');
   const dataset=sync?.datasetCounts?WalletSync.DATASETS.filter(item=>item.action in sync.datasetCounts).map(item=>`<li class="done"><span>${esc(item.label)}</span><b>${sync.datasetCounts[item.action]}</b></li>`).join(''):'';
-  const stepHead=(n,title,text,actions='')=>`<div class="section-heading sync-step-head"><div><span class="section-eyebrow">STEP ${n}</span><h2>${title}</h2><p class="small">${text}</p></div><div class="row">${actions}</div></div>`;
-  const walletSteps=sync?`
-  <section class="card section" id="step-balances">${stepHead(2,'Real tokens: software vs API balance','The network coin and every token not flagged as fake: the balance in the software, the live API (on-chain) balance, and the difference.',`<button type="button" class="btn" onclick="checkWalletBalances('${sync.id}')">Check balances</button>`)}<p id="balanceStatus" class="small" aria-live="polite"></p>${syncStepBalances(sync)}</section>
-  <section class="card section" id="step-fix">${stepHead(3,'Fix differences','Find what is causing each difference and fix it with one click. Every change reverses posted journal entries for audit.',`<button type="button" class="btn sync-busy-disable" onclick="findDifferenceCauses('${sync.id}')">Find causes</button>`)}${syncStepFix(sync)}</section>
-  <section class="card section" id="step-fake">${stepHead(4,'Fake tokens and fake transactions','Scam tokens and address-poisoning transfers, kept apart from your real tokens. Check each transaction, then confirm and reconcile it as fake, or remove the token.')}${syncStepFake(sync)}</section>`:'';
-  shell('Wallet Sync',`<section class="card sync-hero">${stepHead(1,'Sync a wallet','Paste a wallet address, or the whole Etherscan address link, and press Sync. The full history is read from the block explorer.')}
+  const walletSteps=sync?syncStepsHtml(sync):'';
+  shell('Wallet Sync',`<section class="card sync-hero">${syncStepHead(1,'Sync a wallet','Paste a wallet address, or the whole Etherscan address link, and press Sync. The full history is read from the block explorer.')}
   <div class="sync-form"><div class="field sync-address"><label for="syncAddress">Wallet address or Etherscan link</label><input id="syncAddress" placeholder="0x… or https://etherscan.io/address/0x…" autocomplete="off" spellcheck="false" value="${sync?esc(sync.address):''}"></div><div class="field"><label for="syncNetwork">Network</label><select id="syncNetwork">${networkOptions}</select></div><div class="field"><label for="syncKey">Etherscan API key</label><input id="syncKey" type="password" autocomplete="off" placeholder="${syncState.key?'Key held for this page':'Paste your API key'}">${keyNote}</div><button type="button" class="btn sync-busy-disable" onclick="startWalletSync()">Sync wallet</button></div>
   <p id="syncMessage" class="sync-message" aria-live="polite"></p><ul id="syncProgress" class="sync-progress">${dataset}</ul>
   <details class="sync-detail"><summary>What is pulled from the explorer</summary><p class="small">Normal transactions with gas fees, method and nonce; internal (contract) transfers; ERC-20 token transfers with contract, name and exact decimals; ERC-721 and ERC-1155 NFTs with token IDs; and, on Ethereum, staking withdrawals and mined blocks. Failed transactions are booked as gas only. Zero-value spam transfers are ignored. History beyond Etherscan's 10,000-row limit is read in windows, and nothing is saved until every page has loaded. Use a public address only; never enter a seed phrase or private key.</p></details></section>
@@ -1787,8 +1510,8 @@ function walletSync(){
   address.addEventListener('input',()=>{const parsed=WalletSync.parseAddressInput(address.value);if(parsed.network)document.getElementById('syncNetwork').value=String(parsed.network.chainId)});
   if(syncState.busy)document.querySelectorAll('.sync-busy-disable').forEach(button=>button.disabled=true);
 }
-async function syncBitcoinAddress(){
-  const address=document.getElementById('bitcoinAddress').value.trim(),status=document.getElementById('bitcoinSyncStatus');
+async function syncBitcoinAddress(address=document.getElementById('bitcoinAddress').value.trim(),statusId='bitcoinSyncStatus'){
+  const status=document.getElementById(statusId);
   if(!/^(bc1[ac-hj-np-z02-9]{11,71}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/i.test(address)){status.textContent='Enter a valid public Bitcoin mainnet address.';return}
   const normalized=address.toLowerCase(),transactions=[];let cursor='',pages=0;
   try{
@@ -1820,13 +1543,13 @@ async function syncBitcoinAddress(){
     const start=db.transactions.length;let added=0,duplicates=0;
     for(const tx of mapped){if(addImported(tx))added++;else duplicates++}
     const imported=db.transactions.slice(start);
-    postPendingTransactions(imported);save();
+    postPendingTransactions(imported);markWalletSynced(`bitcoin:${normalized}`);save();
     const message=`Bitcoin sync complete: ${added} added, ${duplicates} duplicates skipped. Review movements and fee allocation.`;
     render();
-    const nextStatus=document.getElementById('bitcoinSyncStatus');
+    const nextStatus=document.getElementById(statusId);
     if(nextStatus)nextStatus.textContent=message;
-    await updateImportedPrices(imported,'bitcoinSyncStatus',message);
-  }catch(error){status.textContent=`Bitcoin sync failed: ${error.message}`}
+    await updateImportedPrices(imported,statusId,message);
+  }catch(error){status.textContent=`Bitcoin sync failed: ${error.message} You can safely try again.`}
 }
 async function solanaRpc(method,params){
   const response=await fetch('https://api.mainnet-beta.solana.com',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
@@ -1853,8 +1576,8 @@ async function solanaAllSignatures(address,status){
     await new Promise(resolve=>setTimeout(resolve,150));
   }
 }
-async function syncSolanaAddress(){
-  const address=document.getElementById('solanaAddress').value.trim(),status=document.getElementById('solanaSyncStatus');
+async function syncSolanaAddress(address=document.getElementById('solanaAddress').value.trim(),statusId='solanaSyncStatus'){
+  const status=document.getElementById(statusId);
   if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)){status.textContent='Enter a valid Solana public address.';return}
   try{
     const signatures=await solanaAllSignatures(address,status);
@@ -1905,13 +1628,13 @@ async function syncSolanaAddress(){
     const start=db.transactions.length;let added=0,duplicates=0;
     for(const tx of mapped){if(addImported(tx))added++;else duplicates++}
     const imported=db.transactions.slice(start);
-    postPendingTransactions(imported);save();
+    postPendingTransactions(imported);markWalletSynced(`solana:${address}`);save();
     const message=`Solana sync complete: ${added} added, ${duplicates} duplicates skipped from ${signatures.length} confirmed signatures${unavailable?`; ${unavailable} transaction details unavailable from the RPC`:''}. Token mint IDs need review; older history may be unavailable from the provider.`;
     render();
-    const nextStatus=document.getElementById('solanaSyncStatus');
+    const nextStatus=document.getElementById(statusId);
     if(nextStatus)nextStatus.textContent=message;
-    await updateImportedPrices(imported,'solanaSyncStatus',message);
-  }catch(error){status.textContent=`Solana sync failed: ${error.message}`}
+    await updateImportedPrices(imported,statusId,message);
+  }catch(error){status.textContent=`Solana sync failed: ${error.message} You can safely try again.`}
 }
 
 function accounts(){shell('Chart of Accounts',`<section class="card"><div class="head"><h2>Ledger accounts</h2><button class="btn" onclick="newAccount()">+ Add account</button></div><table><thead><tr><th>CODE</th><th>ACCOUNT</th><th>TYPE</th></tr></thead><tbody>${db.accounts.map(a=>`<tr><td>${esc(a[0])}</td><td>${esc(a[1])}</td><td>${esc(a[2])}</td></tr>`).join('')}</tbody></table></section><div class="notice">Automatic journals use the standard cash, crypto asset, fee, realized gain/loss, and rewards accounts. Movement transactions remain pending until wallet/account mapping is available.</div>`)}
@@ -2322,6 +2045,7 @@ function walletProfileNetwork(wallet){
   return evmNetworks.find(item=>item.id===wallet.network)||({bitcoin:{name:'Bitcoin',nativeAsset:'BTC'},solana:{name:'Solana',nativeAsset:'SOL'}}[wallet.network]||null);
 }
 function walletProfileTransactions(wallet){
+  if(isImportedWallet(wallet)){const keyOf=walletKeyFinder(),key=walletProfileKey(wallet);return db.transactions.filter(tx=>keyOf(tx)===key)}
   const network=walletProfileNetwork(wallet);
   return db.transactions.filter(tx=>{
     const sameAddress=wallet.network==='solana'?String(tx.wallet||'')===String(wallet.address||''):String(tx.wallet||'').toLowerCase()===String(wallet.address||'').toLowerCase();
@@ -2332,6 +2056,7 @@ function walletProfileTransactions(wallet){
   });
 }
 function walletSoftwareBalance(wallet){
+  if(isImportedWallet(wallet)){const rows=walletProfileTransactions(wallet),token=String(wallet.token||'').toUpperCase();return{qty:walletHoldings(rows).find(item=>item.asset===token)?.qty||0,count:rows.length}}
   const token=String(wallet.token||'').trim().toUpperCase();
   const mint=String(wallet.tokenAddress||'').trim();
   const matching=walletProfileTransactions(wallet).filter(tx=>{
@@ -2434,7 +2159,7 @@ async function checkWalletApiBalance(id,keyOverride){
   }
 }
 async function checkAllWalletApiBalances(){
-  const wallets=[...db.wallets],button=document.getElementById('refreshAllWalletBalances'),status=document.getElementById('overview-wallet-bulk-status');
+  const wallets=db.wallets.filter(wallet=>!isImportedWallet(wallet)),button=document.getElementById('refreshAllWalletBalances'),status=document.getElementById('overview-wallet-bulk-status');
   if(!wallets.length)return;
   const requiresKey=wallets.some(wallet=>wallet.network!=='bitcoin'&&wallet.network!=='solana');
   let key='';
@@ -2473,6 +2198,7 @@ function deleteWalletProfileData(id,deleteTransactions){
     db.transactions=db.transactions.filter(tx=>!transactionIds.has(Number(tx.id)));
   }
   db.wallets=db.wallets.filter(item=>Number(item.id)!==Number(id));
+  if(!db.wallets.some(item=>walletProfileKey(item)===walletProfileKey(wallet)))db.walletSyncs=db.walletSyncs.filter(sync=>walletKeyCase(`${syncNetwork(sync)?.id}:${sync.address}`)!==walletProfileKey(wallet));
   save();render();
 }
 function removeWalletProfile(id){
@@ -2480,121 +2206,13 @@ function removeWalletProfile(id){
   if(!wallet)return;
   const transactionCount=walletProfileTransactions(wallet).length;
   document.querySelector('#walletDeleteDialog')?.remove();
-  document.body.insertAdjacentHTML('beforeend',`<dialog id="walletDeleteDialog" aria-labelledby="walletDeleteTitle"><h2 id="walletDeleteTitle">Delete wallet?</h2><p>Choose whether to keep or delete the ${transactionCount} transaction${transactionCount===1?'':'s'} associated with <b>${esc(wallet.name)}</b>.</p><p class="small">Posted ledger entries for deleted transactions will be reversed for audit.</p><div class="actions wallet-delete-actions"><button type="button" class="btn alt" id="cancelWalletDelete">Cancel</button><button type="button" class="btn alt" id="deleteWalletOnly">Delete wallet only</button><button type="button" class="btn warn" id="deleteWalletAndTransactions">Delete wallet and transactions</button></div></dialog>`);
+  document.body.insertAdjacentHTML('beforeend',`<dialog id="walletDeleteDialog" aria-labelledby="walletDeleteTitle"><h2 id="walletDeleteTitle">Delete wallet?</h2><p>Choose whether to keep or delete the ${transactionCount} transaction${transactionCount===1?'':'s'} associated with <b>${esc(wallet.name)}</b>.</p><p class="small">Posted ledger entries for deleted transactions will be reversed for audit. If you keep the transactions, they stay in the wallet list without the name you gave the wallet.</p><div class="actions wallet-delete-actions"><button type="button" class="btn alt" id="cancelWalletDelete">Cancel</button><button type="button" class="btn alt" id="deleteWalletOnly">Delete wallet only</button><button type="button" class="btn warn" id="deleteWalletAndTransactions">Delete wallet and transactions</button></div></dialog>`);
   const dialog=document.getElementById('walletDeleteDialog');
   dialog.addEventListener('close',()=>dialog.remove());
   document.getElementById('cancelWalletDelete').onclick=()=>dialog.close();
   document.getElementById('deleteWalletOnly').onclick=()=>{dialog.close();deleteWalletProfileData(id,false)};
   document.getElementById('deleteWalletAndTransactions').onclick=()=>{dialog.close();deleteWalletProfileData(id,true)};
   dialog.showModal();
-}
-function wallets(){
-  const allWalletTransactions=db.transactions.filter(isWalletActivity),walletGroups=walletSourceGroups(allWalletTransactions);
-  const choices=walletChoices().filter(choice=>choice.kind!=='none'),chosen=chosenWallet(choices),walletTransactions=transactionsOfWallet(allWalletTransactions,chosen);
-  const assets=[...new Set(walletTransactions.map(tx=>String(tx.asset||'').trim().toUpperCase()).filter(Boolean))].sort();
-  const types=[...new Set(walletTransactions.map(tx=>String(tx.type||'').trim()).filter(Boolean))].sort();
-  const categories=[...new Set(walletTransactions.map(transactionCategory))].sort();
-  const sources=[...new Set(walletTransactions.map(tx=>String(tx.source||'')).filter(Boolean))].sort();
-  const walletRows=walletGroups.length?walletGroups.map(group=>{
-    const hasEtherscanBreakdown=group.normalTxHashes.size+group.normalUnlinked+group.internalTransfers+group.erc20Events>0;
-    const breakdown=hasEtherscanBreakdown?`<span class="tag">${group.normalTxHashes.size} normal transactions${group.normalUnlinked?` + ${group.normalUnlinked} unlinked`:''}</span><small class="wallet-record-breakdown">${group.internalTransfers} internal transfers · ${group.erc20Events} ERC-20 events${group.otherEtherscanRecords?` · ${group.otherEtherscanRecords} other Etherscan records`:''} · ${group.count} total records</small>`:`<span class="tag">Activity imported · ${group.count} records</span>`;
-    return `<tr><td>${esc(group.label)}</td><td>${group.type}</td><td>${breakdown}</td></tr>`;
-  }).join(''):'<tr><td colspan="3" class="empty-state">No wallet or exchange activity has been imported yet.</td></tr>';
-  const walletProfileRows=db.wallets.length?db.wallets.map(wallet=>{
-    const id=Number(wallet.id),network=walletProfileNetwork(wallet),software=walletSoftwareBalance(wallet),snapshot=walletApiBalanceSnapshot(wallet);
-    const apiValue=snapshot?`${quantity(snapshot.balance)} ${wallet.token}`:'Not checked';
-    return `<tr><td><b>${esc(wallet.name)}</b><small class="wallet-profile-meta">${esc(wallet.token)} · ${esc(network?.name||wallet.network)}</small></td><td class="wallet-profile-address">${esc(wallet.address)}</td><td id="wallet-software-${id}">${quantity(software.qty)} ${esc(wallet.token)}${software.count?'':' · no matching activity'}</td><td><span id="wallet-api-${id}">${esc(apiValue)}</span><small class="wallet-balance-detail" id="wallet-api-checked-${id}">${snapshot?`Checked ${new Date(snapshot.checkedAt).toLocaleString()}`:'Not checked yet'}</small><small class="wallet-balance-detail" id="wallet-api-status-${id}" aria-live="polite"></small></td><td><div class="table-actions"><button class="btn alt" type="button" onclick="refreshWalletSoftwareBalance(${id})">Check software</button><button class="btn alt" type="button" onclick="checkWalletApiBalance(${id})">Check API</button><button class="btn warn" type="button" onclick="removeWalletProfile(${id})">Delete wallet</button></div></td></tr>`;
-  }).join(''):'<tr><td colspan="5" class="empty-state">No saved wallet profiles yet. Add one to compare recorded and live balances.</td></tr>';
-  const evmWalletOptions=evmNetworks.map(network=>`<option value="${esc(network.id)}">${esc(network.name)} (${esc(network.nativeAsset)})</option>`).join('');
-  shell('Wallets',`<div class="grid stats"><section class="card metric-card"><span class="metric-label">Connected sources</span><strong class="metric">${walletGroups.length}</strong><span class="metric-note">Wallets and exchanges</span></section><section class="card metric-card"><span class="metric-label">Imported activity records</span><strong class="metric">${allWalletTransactions.length}</strong><span class="metric-note">EVM records include internal and ERC-20 events</span></section></div>
-  ${walletChooserHtml(choices,chosen,allWalletTransactions.length)}
-  <section class="card section"><div class="section-heading"><div><span class="section-eyebrow">WALLET BALANCE CHECK</span><h2>Wallet profiles</h2><p class="small">Compare the software balance from imported activity with a read-only live balance from the selected public network.</p></div></div>
-  <form id="walletProfileForm"><div class="formgrid"><div class="field"><label for="profileWalletName">Wallet name</label><input id="profileWalletName" name="name" required maxlength="80" placeholder="e.g. Treasury wallet"></div><div class="field"><label for="profileToken">Token name / ticker (optional)</label><input id="profileToken" name="token" maxlength="40" placeholder="Leave blank to use the network coin"></div><div class="field"><label for="profileNetwork">Network</label><select id="profileNetwork" name="network">${evmWalletOptions}<option value="bitcoin">Bitcoin (BTC)</option><option value="solana">Solana (SOL)</option></select></div><div class="field"><label for="profileAddress">Public wallet address</label><input id="profileAddress" name="address" required autocomplete="off" placeholder="Public address only"></div><div class="field"><label for="profileTokenAddress">Token contract / mint (optional)</label><input id="profileTokenAddress" name="tokenAddress" autocomplete="off" placeholder="Only needed to check a specific token balance"></div><div class="field"><label for="profileDecimals">Token decimals (EVM tokens)</label><input id="profileDecimals" name="decimals" type="number" min="0" max="255" step="1" value="18"></div></div><button class="btn" type="submit">Add wallet</button></form>
-  <div class="tablewrap section"><table><thead><tr><th>WALLET / TOKEN</th><th>PUBLIC ADDRESS</th><th>SOFTWARE BALANCE</th><th>API BALANCE</th><th>ACTIONS</th></tr></thead><tbody>${walletProfileRows}</tbody></table></div>
-  <div class="notice">Software balance reflects only matching transactions saved in this browser; it can be incomplete if history was not imported. EVM checks use Etherscan and ask for an API key each time; Bitcoin and Solana use public APIs. Keys are not saved. Use public addresses only—never enter a seed phrase or private key.</div></section>
-  <section class="card"><div class="section-heading"><div><span class="section-eyebrow">CONNECTED SOURCES</span><h2>Wallet and exchange registry</h2></div></div><div class="tablewrap"><table><thead><tr><th>NETWORK / ACCOUNT</th><th>TYPE</th><th>STATUS</th></tr></thead><tbody>${walletRows}</tbody></table></div></section>
-  <section class="card section" id="walletActivity"><div class="head"><div><span class="section-eyebrow">WALLET ACTIVITY</span><h2>${chosen?`Transactions of ${esc(chosen.name)}`:'Imported wallet transactions'}</h2><div class="small">${chosen?esc(chosen.detail):'Filter wallet and exchange activity.'}</div></div>${chosen?'<button class="btn alt" type="button" onclick="chooseWalletView(null)">Show all wallets</button>':''}</div>
-  <div class="filter-grid"><label>Search<input id="walletSearch" placeholder="Asset, date, hash"></label><label>Asset<select id="walletAsset"><option value="">All assets</option>${assets.map(asset=>`<option value="${esc(asset)}">${esc(asset)}</option>`).join('')}</select></label><label>Type<select id="walletType"><option value="">All types</option>${types.map(type=>`<option value="${esc(type)}">${esc(type)}</option>`).join('')}</select></label><label>Category<select id="walletCategory"><option value="">All categories</option>${categories.map(category=>`<option value="${esc(category)}">${esc(category)}</option>`).join('')}</select></label><label>Source<select id="walletSource"><option value="">All sources</option>${sources.map(source=>`<option value="${esc(source)}">${esc(source.replace(/^(etherscan-|mempool-|solana-|exchange-)/,'').replace(/-/g,' '))}</option>`).join('')}</select></label><label>Review status<select id="walletStatus"><option value="">All statuses</option><option>Needs review</option><option>Reviewed</option></select></label><label>Reconciliation<select id="walletReconciliation"><option value="">All</option><option value="yes">Reconciled</option><option value="no">Not reconciled</option></select></label><label>From date<input id="walletFrom" type="date"></label><label>To date<input id="walletTo" type="date"></label></div>
-  <p id="walletActivitySummary" class="small" aria-live="polite"></p><div id="walletActivityTable"></div></section>`);
-  document.getElementById('walletProfileForm').onsubmit=e=>{
-    e.preventDefault();
-    const form=new FormData(e.currentTarget),network=String(form.get('network')||'');
-    const address=String(form.get('address')||'').trim(),tokenAddress=String(form.get('tokenAddress')||'').trim();
-    const networkInfo=walletProfileNetwork({network});
-    const enteredToken=String(form.get('token')||'').trim().toUpperCase();
-    const token=enteredToken||(tokenAddress?'TOKEN':networkInfo?.nativeAsset||'');
-    const decimals=Number(form.get('decimals'));
-    if(!networkInfo){alert('Choose a supported network.');return}
-    if(network==='bitcoin'&&(token!=='BTC'||tokenAddress)){alert('Bitcoin wallet profiles support BTC only; leave the token contract blank.');return}
-    if(network==='solana'&&!tokenAddress&&token!=='SOL'){alert('For a non-SOL token, enter its Solana mint address.');return}
-    if(evmNetworks.some(item=>item.id===network)){
-      if(!/^0x[a-fA-F0-9]{40}$/.test(address)){alert('Enter a valid public EVM address.');return}
-      if(tokenAddress&&!/^0x[a-fA-F0-9]{40}$/.test(tokenAddress)){alert('Enter a valid ERC-20 contract address.');return}
-      if(tokenAddress&&(!Number.isInteger(decimals)||decimals<0||decimals>255)){alert('Token decimals must be between 0 and 255.');return}
-    }else if(network==='solana'&&(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)||tokenAddress&&!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(tokenAddress))){
-      alert('Enter a valid public Solana address and mint, if applicable.');return
-    }else if(network==='bitcoin'&&!/^(bc1[ac-hj-np-z02-9]{11,71}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$/i.test(address)){
-      alert('Enter a valid public Bitcoin mainnet address.');return
-    }
-    const id=Math.max(0,...db.wallets.map(wallet=>Number(wallet.id)||0))+1;
-    db.wallets.push({id,name:String(form.get('name')||'').trim(),token,network,address,tokenAddress,decimals});
-    save();render();
-  };
-  const updateWalletActivity=()=>{
-    const query=document.getElementById('walletSearch').value.trim().toLowerCase();
-    const asset=document.getElementById('walletAsset').value;
-    const type=document.getElementById('walletType').value;
-    const category=document.getElementById('walletCategory').value;
-    const source=document.getElementById('walletSource').value;
-    const status=document.getElementById('walletStatus').value;
-    const reconciliation=document.getElementById('walletReconciliation').value;
-    const from=document.getElementById('walletFrom').value;
-    const to=document.getElementById('walletTo').value;
-    const filtered=walletTransactions.filter(tx=>{
-      const haystack=[tx.asset,tx.type,transactionCategory(tx),tx.date,tx.txHash,tx.from,tx.to,tx.source].join(' ').toLowerCase();
-      return (!query||haystack.includes(query))&&
-        (!asset||String(tx.asset||'').toUpperCase()===asset)&&
-        (!type||tx.type===type)&&
-        (!category||transactionCategory(tx)===category)&&
-        (!source||tx.source===source)&&
-        (!status||tx.status===status)&&
-        (!reconciliation||(reconciliation==='yes'?tx.reconciled===true:tx.reconciled!==true))&&
-        (!from||String(tx.date||'')>=from)&&
-        (!to||String(tx.date||'')<=to);
-    }).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
-    document.getElementById('walletActivityTable').innerHTML=table(filtered);
-    document.getElementById('walletActivitySummary').textContent=`Showing ${filtered.length} of ${walletTransactions.length} ${chosen?`transactions of ${chosen.name}`:'imported wallet and exchange transactions'}.`;
-  };
-  ['walletSearch','walletAsset','walletType','walletCategory','walletSource','walletStatus','walletReconciliation','walletFrom','walletTo'].forEach(id=>{
-    document.getElementById(id).addEventListener('input',updateWalletActivity);
-    document.getElementById(id).addEventListener('change',updateWalletActivity);
-  });
-  updateWalletActivity();
-}
-function importExport(){
-  shell('Import / Export',`<section class="card import-intro"><span class="section-eyebrow">IMPORT & EXPORT</span><h2>Bring your activity in, or back it up</h2><p class="small">Import a wallet CSV from a block explorer or an exchange CSV, or back up and restore your workspace. To pull a wallet&#39;s history straight from the blockchain with an API key, use Wallet Sync.</p></section>
-  <details class="card import-flow" open><summary><span class="import-step">1</span><span class="import-summary-copy"><strong>Import from a CSV file</strong><small>A wallet export from a block explorer, or an exchange export</small></span></summary><div class="import-flow-body">
-    <details class="import-subflow" open><summary><strong>Wallet CSV from a block explorer</strong><small>Etherscan, BscScan, Basescan, Arbiscan, Polygonscan or Snowscan</small></summary><div class="import-subflow-body explorer-csv">
-      <ol class="explorer-csv-steps small"><li>Open your wallet address on the block explorer, for example <b>etherscan.io/address/0x…</b></li><li>On each tab you use: <b>Transactions</b>, <b>Internal Transactions</b>, <b>Token Transfers (ERC-20)</b> and <b>NFT Transfers</b>, click <b>Download Page Data</b> or <b>CSV Export</b> at the bottom, pick the full date range and download.</li><li>Choose the downloaded files below, all at once or one after another: each file you pick is added to the list. Each file's type, the wallet address and the network are detected for you.</li></ol>
-      <div class="field"><label for="explorerCsv">CSV files from the explorer</label><input id="explorerCsv" type="file" accept=".csv,text/csv" multiple onchange="previewExplorerCsv()"></div>
-      <ul id="explorerCsvFiles" class="explorer-csv-files">${explorerCsvState.files.map(explorerCsvFileRow).join('')}</ul>
-      <div id="csvWalletPick" class="csv-wallet-pick">${csvWalletPickHtml()}</div>
-      <button class="btn" onclick="importExplorerCsv()">Import wallet CSV</button>
-      <div id="explorerCsvStatus" class="sync-message ${explorerCsvState.tone||''}" aria-live="polite">${explorerCsvState.message||''}</div><p id="explorerCsvPriceStatus" class="small" aria-live="polite"></p>
-      <p class="small">Records are booked exactly like Wallet Sync: gas fees, failed transactions as fee only, and address-poisoning transfers left out. Files you import twice, or wallets you also sync, are not double counted.</p>
-    </div></details>
-    <details class="import-subflow"><summary><strong>Exchange CSV</strong><small>Coinbase, Binance, Kraken or another format</small></summary><div class="import-subflow-body"><p class="small">Choose the exchange that created your file.</p><div class="formgrid"><div class="field"><label for="exchangeProvider">Exchange</label><select id="exchangeProvider"><option value="coinbase">Coinbase</option><option value="binance">Binance</option><option value="kraken">Kraken</option><option value="csv">Other / generic CSV</option></select></div><div class="field"><label for="exchangeCsv">CSV file</label><input id="exchangeCsv" type="file" accept=".csv,text/csv"></div></div><button class="btn" onclick="importExchangeCSV()">Import CSV</button><p id="exchangeImportStatus" class="small" aria-live="polite"></p></div></details>
-    <p class="small import-help">New records are added for review. Missing prices are fetched automatically when Binance has a matching market pair.</p>
-  </div></details>
-  <section class="card import-flow import-sync-link"><div class="import-flow-summary-static"><span class="import-step">2</span><span class="import-summary-copy"><strong>Sync a wallet from the blockchain</strong><small>Paste an address and pull its full history, compare balances, fix differences and remove fake tokens</small></span></div><a class="btn" href="sync.html">Open Wallet Sync →</a></section>
-  <section class="card section"><h2>Export or restore data</h2><p class="small">Download a transaction CSV, save a full workspace backup, or restore from a backup file.</p><div class="import-export-actions"><div><strong>Transactions</strong><span class="small">Export transaction rows as CSV.</span><button class="btn alt" onclick="csv()">Export transactions CSV</button></div><div><strong>Full workspace</strong><span class="small">Includes transactions, wallets, accounts and settings.</span><div class="row"><button class="btn alt" onclick="backup()">Download backup</button><label class="btn alt import-restore">Choose backup<input id="restore" type="file" accept=".json" hidden></label></div><p class="small" id="restoreStatus" aria-live="polite">A validation preview appears before any restore is applied.</p></div></div></section><section class="card section"><h2>Data integrity</h2><p class="small">Check for duplicate transaction identifiers, repeated import keys, missing journal references, and unbalanced entries. The check is read-only.</p><button class="btn alt" type="button" onclick="checkWorkspaceIntegrity()">Check workspace integrity</button></section>`);
-  [document.querySelectorAll('.import-flow'),document.querySelectorAll('.import-subflow')].forEach(group=>{
-    const panels=[...group];
-    panels.forEach(panel=>panel.addEventListener('toggle',()=>{
-      if(panel.open)panels.filter(other=>other!==panel).forEach(other=>other.open=false);
-    }));
-  });
-  document.getElementById('restore').onchange=restoreBackup;
 }
 function pricing(){
   const missing=db.transactions.filter(tx=>!(Number(tx.price)>0));

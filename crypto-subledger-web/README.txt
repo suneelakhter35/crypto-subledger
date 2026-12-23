@@ -5,22 +5,20 @@ PAGES
 - Dashboard and Transactions
 - Wallets, Pricing, Assets, and Categories
 - Wallet Sync (pull a wallet's full history from the block explorer, compare balances, fix differences, remove fake tokens; Bitcoin and Solana sync)
-- Import / Export (exchange and Etherscan CSV import, CSV export, JSON backup/restore)
+- Import / Export (3-step file import, CSV export, JSON backup/restore)
 - Reports, General Ledger, Crypto Tax, Chart of Accounts, and Settings
 
-EXCHANGE CSV IMPORT
-1. Download your transaction history CSV from Coinbase, Binance, or Kraken.
-2. In Import / Export, select the exchange format and choose the downloaded file.
-3. Generic normalized CSV files should include date, asset, type, quantity and optional price, currency, fee, and transaction ID columns.
-4. Review all imported records. Conversions, paired trade legs, non-reporting-currency quotes, fees, and missing prices may require manual correction.
+WALLETS (sidebar > Wallets)
+Blockchain wallets have a public address. Press + Add wallet, choose the network, paste the address, then open the wallet and press Sync transactions.
+Imported wallets are exchange accounts or your own records. Press + Add wallet > Imported wallet, choose the source and main coin, name it, then open it and press Import file.
+Opening a wallet shows its balances and only its own transactions.
 
-No exchange API integration is configured; the app never asks for exchange passwords or API secrets.
-
-ETHERSCAN CSV IMPORT
-1. Open Etherscan for your address.
-2. Export the relevant transaction list as CSV (normal transactions or ERC-20 token transfers).
-3. In Apna SubLedger > Import / Export, select the network, choose the CSV and click Import Etherscan CSV.
-4. Review imported records. Imported unit prices are set to zero until you fetch historical prices or enter them manually.
+IMPORT A FILE (Wallets, or Import / Export)
+1. Choose a template and a wallet: our own template, a block-explorer export (Etherscan, BscScan...), Coinbase, Binance, Kraken Ledgers, Kraken Trades, or another CSV.
+2. Upload the CSV. The template can be downloaded in this step. Excel files must be saved as CSV first.
+3. Check which column is which and look at the preview, then import. Rows that cannot be used are counted with the reason.
+Dates without a time zone are read as UTC. Rows already in the wallet are skipped, so a longer export of the same account can be imported again. For Kraken use Ledgers or Trades for a wallet, not both. Cash rows are left out. Review imported records: conversions, prices in another currency and fees paid in a coin may need manual correction.
+Block-explorer files: export every tab you use (Transactions, Internal Transactions, Token Transfers, NFT Transfers) and add them together.
 
 WALLET SYNC (sidebar > Wallet Sync)
 Step 1 - Sync a wallet
