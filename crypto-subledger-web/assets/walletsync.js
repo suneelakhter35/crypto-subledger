@@ -817,8 +817,10 @@
     return datasets;
   }
   // A movement matched across sources (CSV export vs API sync), ignoring event ids that CSV files lack.
+  // A label may turn a Deposit into a Buy or a Withdrawal into a Sell: it is still the same movement.
   function movementKey(record) {
-    return [lower(record.txHash), lower(record.tokenContract || record.asset), record.type, record.eventKind || '', record.qtyExact ?? record.qty, record.tokenId ?? ''].join('|');
+    const type = { Buy: 'Deposit', Reward: 'Deposit', Sell: 'Withdrawal' }[record.type] || record.type;
+    return [lower(record.txHash), lower(record.tokenContract || record.asset), type, record.eventKind || '', record.qtyExact ?? record.qty, record.tokenId ?? ''].join('|');
   }
 
   return {

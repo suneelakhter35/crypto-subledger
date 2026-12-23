@@ -50,7 +50,8 @@ function transactionCategory(tx){
 function ensureAccountingSchema(){
   const required=[
     ['4100','Crypto rewards income','Income'],
-    ['5100','Realized losses','Expense']
+    ['5100','Realized losses','Expense'],
+    ['5200','Payments made in crypto','Expense']
   ];
   let changed=false;
   for(const account of required){
@@ -104,7 +105,7 @@ function reverseJournalEntries(tx,reason){
   }
   return active.length>0;
 }
-function postTransaction(tx){
+function postTransaction(tx,taxResults=null){
   if(activeJournalEntry(tx.id)){tx.accountingStatus=`Posted · ${activeJournalEntry(tx.id).id}`;return true}
   const amount=transactionPrice(tx);
   if(amount===null){tx.accountingStatus='Pending: missing reporting-currency price';return false}
@@ -118,13 +119,13 @@ function postTransaction(tx){
   if(tx.type==='Buy'){
     lines=[journalLine('1100',gross+valuedFee,0,tx.asset,Number(tx.qty)||0),journalLine('1000',0,gross+valuedFee)];
   }else if(tx.type==='Sell'){
-    const tax=calculateTaxResults(db.transactions,db.settings.method);
+    const tax=taxResults||calculateTaxResults(db.transactions,db.settings.method,{cashFeesOnly:true});
     const sale=tax.sales.find(item=>Number(item.tx.id)===Number(tx.id));
     if(!sale||!sale.complete){tx.accountingStatus=sale?.unknownQty>1e-10?'Pending: cost basis incomplete':'Pending: sale needs price or fee review';return false}
     if(sale.fee===null){tx.accountingStatus='Pending: fee needs valuation';return false}
     const saleGross=moneyRound(sale.grossProceeds),saleFee=moneyRound(sale.fee),basis=moneyRound(sale.costBasis);
     if(!Number.isFinite(saleGross)||!Number.isFinite(saleFee)||!Number.isFinite(basis)||saleGross<saleFee||basis<0){tx.accountingStatus='Pending: invalid sale values';return false}
-    lines=[journalLine('1000',saleGross-saleFee,0),journalLine('1100',0,basis,tx.asset,Number(tx.qty)||0)];
+    lines=[journalLine(TxFlows.labelOf(tx)?.id==='payment'?'5200':'1000',saleGross-saleFee,0),journalLine('1100',0,basis,tx.asset,Number(tx.qty)||0)];
     if(saleFee>0)lines.push(journalLine('5000',saleFee,0));
     const gain=moneyRound(saleGross-basis);
     if(gain>0)lines.push(journalLine('4000',0,gain));
@@ -167,6 +168,18 @@ function transactionFee(tx){
   const currency=tx.feeCurrency||tx.priceCurrency||'USD';
   return currency===db.settings.currency?fee:null;
 }
+function cryptoFeeAsset(tx){
+  return String(tx.feeAsset||(String(tx.source||'').startsWith('etherscan')?'ETH':'')).toUpperCase();
+}
+// The fee in the reporting currency, also when it was paid in a coin whose price that day is known.
+function transactionFeeValue(tx){
+  const cash=transactionFee(tx),asset=cryptoFeeAsset(tx);
+  if(cash!==null||!asset)return cash;
+  if(asset===String(tx.asset||'').toUpperCase()&&transactionPrice(tx)!==null)return Number(tx.fee)*Number(tx.price);
+  if(db.settings.currency==='USD'&&asset==='USDT')return Number(tx.fee);
+  const price=Number(db.coinPrices?.[`${asset}|${tx.date}|${db.settings.currency}`]);
+  return price>0?Number(tx.fee)*price:null;
+}
 function feeDisplay(tx){
   const fee=Number(tx.fee)||0;
   if(fee<=0)return money(0);
@@ -185,10 +198,20 @@ function isLongTermHolding(acquiredDate,soldDate){
   anniversary.setUTCFullYear(anniversary.getUTCFullYear()+1);
   return sold>anniversary;
 }
-function calculateTaxResults(transactions,method){
+// cashFeesOnly: the journal cannot book a fee paid in coins yet, so such records stay pending there.
+function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
+  const feeOf=cashFeesOnly?transactionFee:transactionFeeValue;
   if(!costBasisMethods.includes(method))return{supported:false,method,sales:[],totalProceeds:0,totalKnownBasis:0,totalGain:0,completeCount:0,missingPriceCount:0,unknownBasisCount:0};
   const inventories=new Map(),sales=[],pairedDeposits=new Set(),transferOut=new Map();
   const ordered=transactions.filter(tx=>!tx.spam).map((tx,index)=>({tx,index})).sort((a,b)=>String(a.tx.date||'').localeCompare(String(b.tx.date||''))||a.index-b.index);
+  // Within a day, follow the clock when every record of that day has a time (many files list the newest first).
+  for(let start=0;start<ordered.length;){
+    let end=start+1;while(end<ordered.length&&ordered[end].tx.date===ordered[start].tx.date)end++;
+    const day=ordered.slice(start,end);
+    if(day.length>1&&day.every(item=>item.tx.time))ordered.splice(start,day.length,...day.sort((a,b)=>Date.parse(a.tx.time)-Date.parse(b.tx.time)||a.index-b.index));
+    start=end;
+  }
+  ordered.forEach((item,index)=>{item.index=index});
   const tolerance=1e-10,transferGroups=new Map();
   const accountKey=tx=>String(tx.accountId||'__unassigned__');
   const lotsFor=(asset,account,create=false)=>{
@@ -231,7 +254,7 @@ function calculateTaxResults(transactions,method){
     if(!asset||!Number.isFinite(qty)||qty<=0)continue;
     if(['Buy','Reward','Deposit'].includes(tx.type)){
       if(pairedDeposits.has(tx))continue;
-      const priceValue=transactionPrice(tx),fee=transactionFee(tx);
+      const priceValue=transactionPrice(tx),fee=feeOf(tx);
       let basis=null;
       if(tx.type!=='Deposit'&&priceValue!==null&&fee!==null)basis=priceValue+fee;
       const lots=lotsFor(asset,accountKey(tx),true);
@@ -305,7 +328,7 @@ function calculateTaxResults(transactions,method){
     unknownQty+=Math.max(0,remaining);
     if(remaining>tolerance)matches.push({date:'',type:'Unmatched',quantity:remaining,basis:null});
     const grossProceeds=transactionPrice(tx);
-    const fee=transactionFee(tx);
+    const fee=feeOf(tx);
     const netProceeds=grossProceeds===null||fee===null?null:grossProceeds-fee;
     const complete=netProceeds!==null&&unknownQty<=tolerance;
     sales.push({tx,asset,qty,grossProceeds,fee,netProceeds,costBasis,unknownQty,complete,gain:complete?netProceeds-costBasis:null,matches});
@@ -333,12 +356,12 @@ function shell(title,content){
 function table(rows,selectable=false,transactionIndices=null){
   const indices=selectable?(transactionIndices||new Map(db.transactions.map((tx,index)=>[tx,index]))):null;
   const selectionHeading=selectable?'<th class="transaction-select-cell">SELECT</th>':'';
-  const columns=selectable?13:12;
+  const columns=selectable?14:13;
   const bodyRows=rows.length?rows.map(t=>{
     const selectionCell=selectable?`<td class="transaction-select-cell"><input type="checkbox" class="transaction-select" data-transaction-index="${indices.get(t)}" aria-label="Select ${esc(t.date)} ${esc(t.asset)} ${esc(t.type)} transaction"></td>`:'';
-    return `<tr>${selectionCell}<td>${esc(t.date)}</td><td><b>${esc(t.asset)}</b>${t.spam?' <span class="tag pending" title="Confirmed fake token: kept for the record, excluded from holdings, pricing and tax">Fake</span>':''}</td><td>${esc(t.type)}</td><td>${esc(transactionCategory(t))}</td><td>${t.qty}</td><td title="${esc(t.priceSource||'')}">${money(t.price)}</td><td class="${flowDirection(t)==='in'?'positive-amount':flowDirection(t)==='out'?'negative-amount':''}">${money(val(t))}</td><td>${esc(feeDisplay(t))}</td><td><span class="tag ${t.status==='Reviewed'?'':'pending'}">${esc(t.status||'Needs review')}</span></td><td><span class="tag ${journalStatus(t).startsWith('Posted')?'':'pending'}">${esc(journalStatus(t))}</span></td><td><button type="button" class="reconcile-toggle ${t.reconciled===true?'reconciled':'unreconciled'}" aria-pressed="${t.reconciled===true}" title="${t.reconciled===true?'Click to mark as not reconciled':'Click to mark as reconciled'}" onclick="toggleReconciliation(${Number(t.id)})"><span aria-hidden="true">●</span> ${t.reconciled===true?'Reconciled':'Not reconciled'}</button></td><td><div class="table-actions"><button class="btn alt" onclick="editTransaction(${Number(t.id)})">Edit</button><button class="btn alt" onclick="categorizeTransaction(${Number(t.id)})">Categorize</button><button class="btn alt" onclick="review(${Number(t.id)})">Review</button><button class="btn warn" onclick="removeTx(${Number(t.id)})">×</button></div></td></tr>`;
+    return `<tr>${selectionCell}<td>${esc(t.date)}</td><td><b>${esc(t.asset)}</b>${t.spam?' <span class="tag pending" title="Confirmed fake token: kept for the record, excluded from holdings, pricing and tax">Fake</span>':''}</td><td>${esc(t.type)}</td><td>${labelCell(t)}</td><td>${esc(transactionCategory(t))}</td><td>${t.qty}</td><td title="${esc(t.priceSource||'')}">${money(t.price)}</td><td class="${flowDirection(t)==='in'?'positive-amount':flowDirection(t)==='out'?'negative-amount':''}">${money(val(t))}</td><td>${esc(feeDisplay(t))}</td><td><span class="tag ${t.status==='Reviewed'?'':'pending'}">${esc(t.status||'Needs review')}</span></td><td><span class="tag ${journalStatus(t).startsWith('Posted')?'':'pending'}">${esc(journalStatus(t))}</span></td><td><button type="button" class="reconcile-toggle ${t.reconciled===true?'reconciled':'unreconciled'}" aria-pressed="${t.reconciled===true}" title="${t.reconciled===true?'Click to mark as not reconciled':'Click to mark as reconciled'}" onclick="toggleReconciliation(${Number(t.id)})"><span aria-hidden="true">●</span> ${t.reconciled===true?'Reconciled':'Not reconciled'}</button></td><td><div class="table-actions"><button class="btn alt" onclick="editTransaction(${Number(t.id)})">Edit</button><button class="btn alt" onclick="categorizeTransaction(${Number(t.id)})">Categorize</button><button class="btn alt" onclick="review(${Number(t.id)})">Review</button><button class="btn warn" onclick="removeTx(${Number(t.id)})">×</button></div></td></tr>`;
   }).join(''):`<tr><td colspan="${columns}">No transactions yet.</td></tr>`;
-  return `<div class="tablewrap"><table><thead><tr>${selectionHeading}<th>DATE</th><th>ASSET</th><th>TYPE</th><th>CATEGORY</th><th>QUANTITY</th><th>UNIT PRICE</th><th>VALUE</th><th>FEE</th><th>REVIEW</th><th>ACCOUNTING</th><th>RECONCILIATION</th><th></th></tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+  return `<div class="tablewrap"><table><thead><tr>${selectionHeading}<th>DATE</th><th>ASSET</th><th>TYPE</th><th>LABEL</th><th>CATEGORY</th><th>QUANTITY</th><th>UNIT PRICE</th><th>VALUE</th><th>FEE</th><th>REVIEW</th><th>ACCOUNTING</th><th>RECONCILIATION</th><th></th></tr></thead><tbody>${bodyRows}</tbody></table></div>`;
 }
 function add(wallet=null){
   document.querySelector('#modal')?.remove();
@@ -426,7 +449,7 @@ function editTransaction(id){
   modal.addEventListener('close',()=>modal.remove());
 }
 function removeTx(id){const tx=db.transactions.find(item=>Number(item.id)===Number(id));if(!tx||!confirm('Delete this transaction? Posted journal entries will be reversed for audit.'))return;reverseJournalEntries(tx,'Transaction deleted');db.transactions=db.transactions.filter(item=>Number(item.id)!==Number(id));save();render()}
-function csv(){let a=[['date','asset','type','category','quantity','unit_price','value','fee','from_address','to_address','wallet_name','status','reconciled','reconciled_at'],...db.transactions.map(t=>[t.date,t.asset,t.type,transactionCategory(t),t.qty,t.price,val(t),t.fee,t.from||'',t.to||'',t.wallet||'',t.status,t.reconciled===true,t.reconciledAt||''])];let link=document.createElement('a');link.href=URL.createObjectURL(new Blob([a.map(r=>r.map(value=>`"${String(value??'').replace(/"/g,'""')}"`).join(',')).join('\r\n')],{type:'text/csv'}));link.download='apna-subledger-transactions.csv';link.click()}
+function csv(){let a=[['date','asset','type','category','quantity','unit_price','value','fee','from_address','to_address','wallet_name','status','reconciled','reconciled_at','label'],...db.transactions.map(t=>[t.date,t.asset,t.type,transactionCategory(t),t.qty,t.price,val(t),t.fee,t.from||'',t.to||'',t.wallet||'',t.status,t.reconciled===true,t.reconciledAt||'',TxFlows.labelOf(t)?.name||''])];let link=document.createElement('a');link.href=URL.createObjectURL(new Blob([a.map(r=>r.map(value=>`"${String(value??'').replace(/"/g,'""')}"`).join(',')).join('\r\n')],{type:'text/csv'}));link.download='apna-subledger-transactions.csv';link.click()}
 function quantity(n){return new Intl.NumberFormat('en-US',{maximumFractionDigits:8}).format(Number(n)||0)}
 function flowDirection(tx){const type=String(tx.type||'').toLowerCase();if(['deposit','reward','buy'].includes(type))return'in';if(['withdrawal','sell','fee'].includes(type))return'out';return'neutral'}
 function inRange(tx,range){
@@ -447,7 +470,7 @@ function dashboardHoldings(){
     const asset=String(tx.asset||'').toUpperCase();
     if(!asset)continue;
     const source=String(tx.source||''),fee=Number(tx.fee)||0,feeAsset=String(tx.feeAsset||'').toUpperCase();
-    const separateCryptoFee=fee>0&&feeAsset&&tx.type!=='Fee'&&(/^(etherscan-|exchange-)/.test(source));
+    const separateCryptoFee=TxFlows.separateFee(tx)>0;
     if(direction!=='neutral'||separateCryptoFee){
       const holding=assets.get(asset)||{asset,qty:0,activity:0,sources:new Set()};
       if(direction==='in')holding.qty+=Number(tx.qty)||0;
@@ -665,6 +688,7 @@ function chooseWalletView(button){
 function transactions(){
   const choices=walletChoices(),chosen=chosenWallet(choices),scoped=transactionsOfWallet(db.transactions,chosen);
   const countFor=tab=>{
+    if(tab==='unlabelled')return scoped.filter(TxFlows.needsLabel).length;
     if(tab==='review')return scoped.filter(t=>t.status==='Needs review').length;
     if(tab==='priced')return scoped.filter(t=>Number(t.price)>0).length;
     if(tab==='unpriced')return scoped.filter(t=>!(Number(t.price)>0)).length;
@@ -672,11 +696,13 @@ function transactions(){
   };
   const tabs=[
     ['all','All transactions'],
+    ['unlabelled','Unlabelled'],
     ['review','Needs review'],
     ['priced','Priced'],
     ['unpriced','Unpriced']
   ];
   const filteredByTab=()=>{
+    if(transactionTab==='unlabelled')return scoped.filter(TxFlows.needsLabel);
     if(transactionTab==='review')return scoped.filter(t=>t.status==='Needs review');
     if(transactionTab==='priced')return scoped.filter(t=>Number(t.price)>0);
     if(transactionTab==='unpriced')return scoped.filter(t=>!(Number(t.price)>0));
@@ -688,10 +714,10 @@ function transactions(){
   const assetOptions=[...new Set(scoped.map(tx=>String(tx.asset||'').trim().toUpperCase()).filter(Boolean))].sort();
   const typeOptions=[...new Set(scoped.map(tx=>String(tx.type||'').trim()).filter(Boolean))].sort();
   const categoryOptions=[...new Set(scoped.map(transactionCategory))].sort();
-  shell('Transactions',`${walletChooserHtml(choices,chosen,db.transactions.length)}<section class="card"><div class="head"><div><h2>${chosen?`Transactions of ${esc(chosen.name)}`:'Transaction register'}</h2><div class="small">Add, review, categorize, and manually reconcile records against your records.</div></div><div class="row"><button class="btn" onclick="add()">+ Add</button></div></div>
-  <nav class="transaction-tabs" aria-label="Transaction sections">${tabs.map(([tab,label])=>`<button type="button" class="${transactionTab===tab?'active':''}" onclick="setTransactionTab('${tab}')">${esc(label)} <span>${countFor(tab)}</span></button>`).join('')}</nav>
+  shell('Transactions',`${walletChooserHtml(choices,chosen,db.transactions.length)}<section class="card"><div class="head"><div><h2>${chosen?`Transactions of ${esc(chosen.name)}`:'Transaction register'}</h2><div class="small">Add, review, categorize, and manually reconcile records against your records.</div></div><div class="row"><button class="btn" onclick="add()">+ Add</button></div></div><div id="flowBar" class="flow-summary"></div>
+  <nav class="transaction-tabs" aria-label="Transaction sections">${tabs.map(([tab,label])=>`<button type="button" class="${transactionTab===tab?'active':''}" onclick="setTransactionTab('${tab}')">${esc(label)} <span data-tab-count="${tab}">${countFor(tab)}</span></button>`).join('')}</nav>
   <div class="filter-grid"><label>Search<input id="transactionSearch" placeholder="Asset, type, date"></label><label>Wallet address<input id="transactionWalletAddress" placeholder="Paste full or partial address" autocomplete="off"></label><label>Asset<select id="transactionAsset"><option value="">All assets</option>${assetOptions.map(asset=>`<option value="${esc(asset)}">${esc(asset)}</option>`).join('')}</select></label><label>Type<select id="transactionType"><option value="">All types</option>${typeOptions.map(type=>`<option value="${esc(type)}">${esc(type)}</option>`).join('')}</select></label><label>Category<select id="transactionCategoryFilter"><option value="">All categories</option>${categoryOptions.map(category=>`<option value="${esc(category)}">${esc(category)}</option>`).join('')}</select></label><label>Review status<select id="transactionStatus"><option value="">All statuses</option><option>Needs review</option><option>Reviewed</option></select></label><label>Reconciliation<select id="transactionReconciliation"><option value="">All</option><option value="yes">Reconciled</option><option value="no">Not reconciled</option></select></label><label>From date<input id="transactionFrom" type="date"></label><label>To date<input id="transactionTo" type="date"></label></div>
-  <p id="transactionSummary" class="small" aria-live="polite"></p><div class="transaction-bulk-toolbar" role="group" aria-label="Bulk reconciliation"><label class="transaction-select-all"><input id="selectAllTransactions" type="checkbox">Select all shown</label><span id="transactionSelectionCount" class="small" aria-live="polite">0 selected</span><span class="transaction-selection-scope small">Selection applies to the current tab and filters.</span><button id="clearTransactionSelection" class="btn alt" type="button" disabled>Clear selection</button><button id="reconcileSelectedTransactions" class="btn" type="button" disabled>Reconcile selected</button><span id="transactionBulkStatus" class="small transaction-selection-status" aria-live="polite"></span></div><div id="table"></div></section>`);
+  <p id="transactionSummary" class="small" aria-live="polite"></p><div class="transaction-bulk-toolbar" role="group" aria-label="Label or reconcile in bulk"><label class="transaction-select-all"><input id="selectAllTransactions" type="checkbox">Select all shown</label><span id="transactionSelectionCount" class="small" aria-live="polite">0 selected</span><span class="transaction-selection-scope small">Selection applies to the current tab and filters.</span><select id="transactionBulkLabel" aria-label="Label for the selected transactions">${bulkLabelOptions()}</select><button id="labelSelectedTransactions" class="btn" type="button" disabled>Apply label</button><button id="clearTransactionSelection" class="btn alt" type="button" disabled>Clear selection</button><button id="reconcileSelectedTransactions" class="btn" type="button" disabled>Reconcile selected</button><span id="transactionBulkStatus" class="small transaction-selection-status" aria-live="polite"></span></div><div id="table"></div></section>`);
   const updateSelectionControls=()=>{
     const count=selectedTransactionIndices.size;
     const selectAll=document.getElementById('selectAllTransactions');
@@ -704,6 +730,7 @@ function transactions(){
     selectAll.disabled=!visibleTransactions.length;
     document.getElementById('transactionSelectionCount').textContent=`${count} selected`;
     clear.disabled=count===0;
+    document.getElementById('labelSelectedTransactions').disabled=count===0||document.getElementById('transactionBulkLabel').value==='none';
     reconcile.disabled=!visibleTransactions.some(tx=>selectedTransactionIndices.has(transactionIndexByReference.get(tx))&&tx.reconciled!==true);
   };
   const updateTable=()=>{
@@ -732,7 +759,9 @@ function transactions(){
     const visibleIndices=new Set(results.map(tx=>transactionIndexByReference.get(tx)));
     for(const index of selectedTransactionIndices)if(!visibleIndices.has(index))selectedTransactionIndices.delete(index);
     visibleTransactions=results;
-    document.getElementById('table').innerHTML=table(results,true,transactionIndexByReference);
+    replaceTable(document.getElementById('table'),table(results,true,transactionIndexByReference));
+    showFlowBar({name:chosen?chosen.name:'All wallets',rows:scoped,from,to,asset,refresh:updateTable});
+    document.querySelectorAll('[data-tab-count]').forEach(element=>{element.textContent=countFor(element.dataset.tabCount)});
     document.querySelectorAll('.transaction-select').forEach(input=>{input.checked=selectedTransactionIndices.has(Number(input.dataset.transactionIndex))});
     document.getElementById('transactionSummary').textContent=`Showing ${results.length} of ${filteredByTab().length} transactions in this section${chosen?` for ${chosen.name}`:''}.`;
     updateSelectionControls();
@@ -758,6 +787,13 @@ function transactions(){
     document.getElementById('transactionBulkStatus').textContent='';
     updateTable();
   });
+  document.getElementById('transactionBulkLabel').addEventListener('change',updateSelectionControls);
+  document.getElementById('labelSelectedTransactions').addEventListener('click',()=>{
+    const targets=Array.from(selectedTransactionIndices,index=>db.transactions[index]).filter(Boolean);
+    const result=applyLabel(targets,document.getElementById('transactionBulkLabel').value);
+    selectedTransactionIndices.clear();updateTable();
+    document.getElementById('transactionBulkStatus').textContent=labelMessage(result);
+  });
   document.getElementById('reconcileSelectedTransactions').addEventListener('click',()=>{
     const targets=Array.from(selectedTransactionIndices,index=>db.transactions[index]).filter(tx=>tx&&tx.reconciled!==true);
     if(!targets.length)return;
@@ -776,7 +812,7 @@ function transactions(){
   updateTable();
 }
 function setTransactionTab(tab){
-  if(!['all','review','priced','unpriced'].includes(tab))return;
+  if(!['all','unlabelled','review','priced','unpriced'].includes(tab))return;
   transactionTab=tab;
   render();
 }
@@ -1206,7 +1242,7 @@ function applyCause(sync,cause,fetched,selectedIds=null){
     for(const {tx,chain} of cause.corrections){
       const live=db.transactions.find(item=>Number(item.id)===Number(tx.id));if(!live)continue;
       reverseJournalEntries(live,'Corrected to on-chain values by wallet reconciliation');
-      Object.assign(live,{qty:chain.qty,qtyExact:chain.qtyExact,rawValue:chain.rawValue,fee:chain.fee,feeAsset:chain.feeAsset,feeRawWei:chain.feeRawWei,type:chain.type,status:'Needs review'});
+      Object.assign(live,{qty:chain.qty,qtyExact:chain.qtyExact,rawValue:chain.rawValue,fee:chain.fee,feeAsset:chain.feeAsset,feeRawWei:chain.feeRawWei,type:flowDirection(live)===flowDirection(chain)?live.type:chain.type,status:'Needs review'});
       postPendingTransactions([live]);
     }
     return cause.corrections.length;
