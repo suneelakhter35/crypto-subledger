@@ -9,7 +9,7 @@ const WALLET = '0x1111111111111111111111111111111111111111';
 const OTHER = '0x2222222222222222222222222222222222222222';
 const ROUTER = '0x3333333333333333333333333333333333333333';
 const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
-const GENUINE = '0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9';
+const GENUINE = '0x98d14a593f7bd1969e16def83c546ad77c3162ad';
 const contract = n => `0x${String(n).padStart(40, 'f')}`;
 const wei = text => { const [whole, part = ''] = text.split('.'); return BigInt(whole + part.padEnd(18, '0')); };
 let counter = 0;
@@ -69,8 +69,12 @@ test('coins keep a plain ticker only when they are the network coin or an offici
   assert.equal(id('eth'), 'ETH');
   assert.equal(id('USDC', USDC.toUpperCase().replace('0X', '0x')), 'USDC');
   assert.equal(id('USDC', contract(1)), `1:${contract(1)}`);
-  assert.notEqual(id('AAVE', GENUINE), id('AAVE', GENUINE, 8453));
-  assert.equal(ws.priceTicker(id('AAVE', GENUINE)), 'AAVE');
+  assert.notEqual(id('HYPER', GENUINE), id('HYPER', GENUINE, 8453));
+  assert.equal(ws.priceTicker(id('HYPER', GENUINE)), '', 'an unknown contract is not priced by its name');
+  assert.equal(ws.priceTicker(id('HYPER', GENUINE), { [GENUINE.toUpperCase()]: 'HYPER' }), 'HYPER', 'unless the user mapped the contract');
+  assert.equal(id('AAVE', '0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9'), 'AAVE');
+  assert.equal(ws.transferName(id('HYPER', GENUINE)), 'HYPER');
+  assert.equal(ws.transferName(id('USDC', contract(1))), `1:${contract(1)}`);
   assert.equal(ws.priceTicker(id('USDC', contract(1))), '');
   assert.equal(ws.priceTicker(id('BTC', contract(2), 137)), '');
 });
@@ -90,7 +94,7 @@ test('a swap, a failed transaction and a genuine token trade', () => {
   const rows = book({
     txlist: [native(OTHER, WALLET, wei('3')), swap, sell, native(WALLET, OTHER, wei('1.5'), wei('0.001'), { isError: '1' })],
     txlistinternal: [{ hash: sell.hash, blockNumber: '101', timeStamp: '1700009000', from: ROUTER, to: WALLET, value: String(wei('0.4')), isError: '0' }],
-    tokentx: [token(ROUTER, WALLET, wei('20'), GENUINE, 'AAVE', { hash: swap.hash }), token(WALLET, ROUTER, wei('8'), GENUINE, 'AAVE', { hash: sell.hash })]
+    tokentx: [token(ROUTER, WALLET, wei('20'), GENUINE, 'HYPER', { hash: swap.hash }), token(WALLET, ROUTER, wei('8'), GENUINE, 'HYPER', { hash: sell.hash })]
   });
   const result = summary(rows), exact = id => result.coins.find(item => item.id === id).exact;
   assert.equal(result.fake, 0);
@@ -100,7 +104,7 @@ test('a swap, a failed transaction and a genuine token trade', () => {
 
 test('a gasless sale of a real token is not mistaken for a fake transfer', () => {
   // Received, then sold through a relayer: the wallet never signed either transaction.
-  const history = sold => book({ txlist: [native(WALLET, OTHER, 1n, 1n)], tokentx: [token(OTHER, WALLET, wei('10'), GENUINE, 'AAVE'), token(WALLET, ROUTER, sold, GENUINE, 'AAVE')] });
+  const history = sold => book({ txlist: [native(WALLET, OTHER, 1n, 1n)], tokentx: [token(OTHER, WALLET, wei('10'), GENUINE, 'HYPER'), token(WALLET, ROUTER, sold, GENUINE, 'HYPER')] });
   assert.equal(summary(history(wei('10'))).fake, 0);
   assert.equal(summary(history(wei('11'))).fake, 2, 'more was "sent" than the wallet ever had');
 });

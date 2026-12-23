@@ -91,6 +91,132 @@
     }
   };
 
+  // More tokens traded on Binance, from the Uniswap default token list (tokens.uniswap.org).
+  const LISTED_TOKENS = {
+    1: {
+      '1INCH': '0x111111111117dc0aa78b770fa6a738034120c302',
+      AAVE: '0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9',
+      APE: '0x4d224452801aced8b2f0aebe155379bb5d594381',
+      ARB: '0xb50721bcf8d664c30412cfbc6cf7a15145234ad1',
+      AXS: '0xbb0e17ef65f82ab018d8edd776e8dd940327b28b',
+      BAL: '0xba100000625a3754423978a60c9317c58a424e3d',
+      COMP: '0xc00e94cb662c3520282e6f5717214004a7f26888',
+      CRV: '0xd533a949740bb3306d119cc777fa900ba034cd52',
+      ENA: '0x57e114b691db790c35207b2e685d4a43181e6061',
+      ENS: '0xc18360217d8f7ab5e7c516566761ea12ce7f9d72',
+      FET: '0xaea46a60368a7bd060eec7df8cba43b7ef41ad85',
+      GRT: '0xc944e90c64b2c07662a292be6244bdf05cda44a7',
+      IMX: '0xf57e7e7c23978c3caec3c3548e3d615c346e79ff',
+      LDO: '0x5a98fcbea516cf06857215779fd812ca3bef1b32',
+      MANA: '0x0f5d2fb29fb7d3cfee444a200298f468908cc942',
+      MATIC: '0x7d1afa7b718fb893db30a3abc0cfc608aacfebb0',
+      MKR: '0x9f8f72aa9304c8b593d555f12ef6589cc3a579a2',
+      ONDO: '0xfaba6f8e4a5e8ab82f62fe7c39859fa577269be3',
+      PENDLE: '0x808507121b80c02388fad14726482e061b8da827',
+      POL: '0x455e53cbb86018ac2b8092fdcd39d8444affc3f6',
+      SAND: '0x3845badade8e6dff049820680d1f14bd3903a5d0',
+      SKY: '0x56072c95faa701256059aa122697b133aded9279',
+      SNX: '0xc011a73ee8576fb46f5e1c5751ca3b9fe0af2a6f',
+      SUSHI: '0x6b3595068778dd592e39a122f4f5a5cf09c90fe2',
+      YFI: '0x0bc529c00c6401aef6d220be8c6ea1667f6ad93e'
+    },
+    8453: {
+      '1INCH': '0xc5fecc3a29fb57b5024eec8a2239d4621e111cbe',
+      AAVE: '0x63706e401c06ac8513145b7687a14804d17f814b',
+      BAL: '0x4158734d47fc9692176b5085e0f52ee0da5d47f1',
+      COMP: '0x9e1028f5f1d5ede59748ffcee5532509976840e0',
+      CRV: '0x8ee73c484a26e0a5df2ee2a4960b789967dd0415',
+      FET: '0x74f804b4140ee70830b3eef4e690325841575f89',
+      GRT: '0x0f4d237b09cb37d207ba60353dc254d4530d4df1',
+      HYPER: '0xc9d23ed2adb0f551369946bd377f8644ce1ca5c4',
+      PENDLE: '0xa99f6e6785da0f5d6fb42495fe424bce029eeb3e',
+      SNX: '0x22e6966b799c4d5b13be962e1d117b56327fda66',
+      SUSHI: '0x7d49a065d17d6d4a55dc13649901fdbb98b2afba',
+      USDT: '0xfde4c96c8593536e31f229ea8f37b2ada2699bb2',
+      YFI: '0x9eaf8c1e34f05a589eda6bafdf391cf6ad3cb239'
+    },
+    42161: {
+      '1INCH': '0x6314c31a7a1652ce482cffe247e9cb7c3f4bb9af',
+      AAVE: '0xba5ddd1f9d7f570dc94a51479a000e3bce967196',
+      APE: '0x74885b4d524d497261259b38900f54e6dbad2210',
+      AXS: '0xe88998fb579266628af6a03e3821d5983e5d0089',
+      BAL: '0x040d1edc9569d4bab2d15287dc5a4f10f56a56b8',
+      COMP: '0x354a6da3fcde098f8389cad84b0182725c6c91de',
+      CRV: '0x11cdb42b0eb46d95f990bedd4695a6e3fa034978',
+      ENA: '0xdf8f0c63d9335a0abd89f9f752d293a98ea977d8',
+      ENS: '0xfea31d704deb0975da8e77bf13e04239e70d7c28',
+      FET: '0x4be87c766a7ce11d5cc864b6c3abb7457dcc4cc9',
+      GRT: '0x9623063377ad1b27544c965ccd7342f7ea7e88c7',
+      IMX: '0x3cfd99593a7f035f717142095a3898e3fca7783e',
+      LDO: '0x13ad51ed4f1b7e9dc168d8a00cb3f4ddd85efa60',
+      MANA: '0x442d24578a564ef628a65e6a7e3e7be2a165e231',
+      MKR: '0x2e9a6df78e42a30712c10a9dc4b1c8656f8f2879',
+      ONDO: '0xa2d52a05b8bead5d824df54dd1aa63188b37a5e7',
+      PENDLE: '0x0c880f6761f1af8d9aa9c466984b80dab9a8c9e8',
+      SAND: '0xd1318eb19dbf2647743c720ed35174efd64e3dac',
+      SKY: '0xd43f10ce4bc089782ff8635c17f015edbc16d71b',
+      SNX: '0xcba56cd8216fcbbf3fa6df6137f3147cbca37d60',
+      SUSHI: '0xd4d42f0b6def4ce0383636770ef773390d85c61a',
+      YFI: '0x82e3a8f066a6989666b031d916c43672085b1582'
+    },
+    10: {
+      '1INCH': '0xad42d013ac31486b73b6b059e748172994736426',
+      AAVE: '0x76fb31fb4af56892a25e32cfc43de717950c9278',
+      BAL: '0xfe8b128ba8c78aabc59d4c64cee7ff28e9379921',
+      CRV: '0x0994206dfe8de6ec6920ff4d779b0d950605fb53',
+      ENS: '0x65559aa14915a70190438ef90104769e5e890a00',
+      LDO: '0xfdb794692724153d1488ccdbe0c56c252596735f',
+      MKR: '0xab7badef82e9fe11f6f33f87bc9bc2aa27f2fcb5',
+      PENDLE: '0xbc7b1ff1c6989f006a1185318ed4e7b5796e66e1',
+      SNX: '0x8700daec35af8ff88c16bdf0418774cb3d7599b4',
+      SUSHI: '0x3eaeb77b03dbc0f6321ae1b72b2e9adb0f60112b',
+      WLD: '0xdc6ff44d5d932cbd77b52e5612ba0529dc6226f1',
+      YFI: '0x9046d36440290ffde54fe0dd84db8b1cfee9107b'
+    },
+    137: {
+      '1INCH': '0x9c2c5fd7b07e95ee044ddeba0e97a665f142394f',
+      AAVE: '0xd6df932a45c0f255f85145f286ea0b292b21c90b',
+      APE: '0xb7b31a6bc18e48888545ce79e83e06003be70930',
+      AXS: '0x61bdd9c7d4df4bf47a4508c0c8245505f2af5b7b',
+      BAL: '0x9a71012b13ca4d3d0cdc72a177df3ef03b0e76a3',
+      COMP: '0x8505b9d2254a7ae468c0e9dd10ccea3a837aef5c',
+      CRV: '0x172370d5cd63279efa6d502dab29171933a610af',
+      ENS: '0xbd7a5cf51d22930b8b3df6d834f9bcef90ee7c4f',
+      FET: '0x7583feddbcefa813dc18259940f76a02710a8905',
+      GRT: '0x5fe2b58c013d7601147dcdd68c143a77499f5531',
+      IMX: '0x183070c90b34a63292cc908ce1b263cb56d49a7f',
+      LDO: '0xc3c7d422809852031b44ab29eec9f1eff2a58756',
+      MANA: '0xa1c57f48f0deb89f569dfbe6e2b7f46d33606fd4',
+      MKR: '0x6f7c932e7684666c9fd1d44527765433e01ff61d',
+      PENDLE: '0x1d47e931f82bb9f8d967f0cc3288268449835806',
+      SAND: '0xbbba073c31bf03b8acf7c28ef0738decf3695683',
+      SNX: '0x50b728d8d964fd00c2d0aad81718b71311fef68a',
+      SUSHI: '0x0b3f868e0be5597d5db7feb59e1cadbb0fdda50a',
+      YFI: '0xda537104d6a5edd53c6fbba9a898708e465260b6'
+    },
+    43114: {
+      '1INCH': '0xd501281565bf7789224523144fe5d98e8b28f267',
+      AAVE: '0x63a72806098bd3d9520cc43356dd78afe5d386d9',
+      COMP: '0xc3048e19e76cb9a3aa9d77d8c03c29fc906e2437',
+      GRT: '0x8a0cac13c7da965a312f08ea4229c37869e85cb9',
+      MKR: '0x88128fd4b259552a9a1d457f435a6527aab72d42',
+      PENDLE: '0xfb98b335551a418cd0737375a2ea0ded62ea213b',
+      SNX: '0xbec243c995409e6520d7c41e404da5deba4b209b',
+      SUSHI: '0x37b608519f91f70f2eeb0e5ed9af4061722e4f76',
+      YFI: '0x9eaac1b23d935365bd7b542fe22ceee2922f52dc'
+    },
+    56: {
+      '1INCH': '0x111111111117dc0aa78b770fa6a738034120c302',
+      AAVE: '0xfb6115445bff7b52feb98650c87f44907e58f802',
+      AXS: '0x715d400f88c167884bbcc41c5fea407ed4d2f8a0',
+      COMP: '0x52ce071bd9b1c4b00a0b92d298c512478cad67e8',
+      DAI: '0x1af3f329e8be154074d8769d1ffa4ee058b1dbc3',
+      FET: '0x031b41e504677879370e9dbcf937283a8691fa7f',
+      SUSHI: '0x947950bcc74888a40ffa2593c5798f11fc9124c4'
+    }
+  };
+  for (const [chain, tokens] of Object.entries(LISTED_TOKENS)) for (const [symbol, contract] of Object.entries(tokens)) KNOWN_TOKENS[chain][symbol] = [contract];
+
   // Every dataset an accounting subledger needs from the explorer.
   const DATASETS = [
     { action: 'txlist', label: 'Normal transactions' },
@@ -166,11 +292,16 @@
     const contract = id.slice(id.indexOf(':') + 1).split('#')[0];
     return `${assetNames.get(id)} (${contract.slice(0, 6)}…${contract.slice(-4)})`;
   }
-  // The ticker that may be used to look up a market price; '' when the symbol belongs to another coin.
-  function priceTicker(id) {
+  // The ticker that may be used to look up a market price. A token is never priced by its symbol alone: an airdropped
+  // "HYPER" is not the HYPER on Binance. Unlisted contracts give '' unless the user mapped the contract in Pricing.
+  function priceTicker(id, mappings = {}) {
     if (!assetNames.has(id)) return PRICED_AS[id] || id;
+    return id.includes('#') ? '' : mappings[id.slice(id.indexOf(':') + 1).toUpperCase()] || '';
+  }
+  // The name two records of one transaction must share to be the same coin, e.g. an exchange record without a contract.
+  function transferName(id) {
     const symbol = assetNames.get(id);
-    return id.includes('#') || knownContractsFor(id.slice(0, id.indexOf(':')), symbol) ? '' : symbol;
+    return !symbol || id.includes('#') || knownContractsFor(id.slice(0, id.indexOf(':')), symbol) ? id : symbol;
   }
 
   // Amounts are added up as whole numbers with 36 decimal places, never as floating-point numbers.
@@ -948,7 +1079,7 @@
   return {
     NETWORKS, KNOWN_TOKENS, DATASETS,
     networkByChain, parseAddressInput, toDecimalString, friendlyError,
-    assetId, assetLabel, priceTicker, toUnits, unitsText, qtyUnits, feeUnits, likelyFakeRecords,
+    assetId, assetLabel, priceTicker, transferName, toUnits, unitsText, qtyUnits, feeUnits, likelyFakeRecords,
     callEtherscan, fetchDataset, fetchHistory, normalizeHistory,
     softwareBalances, compareBalances, diagnose, projectAfterFixes, residualCauses,
     fakeTokenCandidates, isOfficialContract, walletSentHashes, assetKey, belongsToWallet,

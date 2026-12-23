@@ -158,8 +158,9 @@ function transactionCurrency(tx){
   const source=String(tx.priceSource||'').match(/\((USD|EUR|GBP|AUD|CAD|PKR)\)/);
   return source?source[1]:'USD';
 }
+const priceTickerOf=id=>WalletSync.priceTicker(id,db.settings.binanceSymbols);
 // A price fetched by symbol before tokens were told apart by contract: it belongs to another coin.
-function borrowedPrice(tx){return Boolean(tx.tokenContract)&&/^Binance/.test(String(tx.priceSource||''))&&!WalletSync.priceTicker(WalletSync.assetId(tx))}
+function borrowedPrice(tx){return Boolean(tx.tokenContract)&&/^Binance/.test(String(tx.priceSource||''))&&!priceTickerOf(WalletSync.assetId(tx))}
 function transactionPrice(tx){
   if(borrowedPrice(tx))return null;
   const qty=Number(tx.qty),price=Number(tx.price);
@@ -228,7 +229,7 @@ function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
   };
   for(const {tx} of ordered){
     if(!tx.txHash||!tx.accountId||!['Withdrawal','Deposit'].includes(tx.type))continue;
-    const id=WalletSync.assetId(tx),asset=WalletSync.priceTicker(id)||id,event=tx.logIndex??tx.traceId??'';
+    const id=WalletSync.assetId(tx),asset=WalletSync.transferName(id),event=tx.logIndex??tx.traceId??'';
     const key=`${String(tx.txHash).toLowerCase()}|${asset}|${tx.chainId||tx.network||''}|${event}`;
     if(!transferGroups.has(key))transferGroups.set(key,{out:[],in:[]});
     transferGroups.get(key)[tx.type==='Withdrawal'?'out':'in'].push(tx);
@@ -251,45 +252,10 @@ function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
   }
   ordered.sort((a,b)=>String(a.tx.date||'').localeCompare(String(b.tx.date||''))||
     Number(transferOut.has(b.tx))-Number(transferOut.has(a.tx))||a.index-b.index);
-  let eventOrder=0;
-  for(const {tx} of ordered){
-    const currentOrder=eventOrder++;
-    const asset=WalletSync.assetId(tx);
-    const qty=Number(tx.qty);
-    if(!asset||!Number.isFinite(qty)||qty<=0)continue;
-    if(['Buy','Reward','Deposit'].includes(tx.type)){
-      if(pairedDeposits.has(tx))continue;
-      const priceValue=transactionPrice(tx),fee=feeOf(tx);
-      let basis=null;
-      if(tx.type!=='Deposit'&&priceValue!==null&&fee!==null)basis=priceValue+fee;
-      const lots=lotsFor(asset,accountKey(tx),true);
-      lots.push({qty,basis,unitBasis:basis===null?null:basis/qty,date:tx.date,type:tx.type,sequence:currentOrder});
-      continue;
-    }
-    const transfer=transferOut.get(tx);
-    if(transfer){
-      const source=lotsFor(asset,accountKey(tx)),destination=lotsFor(asset,accountKey(transfer.deposit),true);
-      let consume=transfer.consume,move=transfer.quantity;
-      for(const lot of [...source].sort((a,b)=>a.sequence-b.sequence)){
-        if(consume<=tolerance)break;
-        if(lot.qty<=tolerance)continue;
-        const removed=Math.min(consume,lot.qty),moved=Math.min(move,removed);
-        if(moved>tolerance){
-          const basis=lot.unitBasis===null?null:lot.unitBasis*moved;
-          destination.push({...lot,qty:moved,basis});
-          move-=moved;
-        }
-        lot.qty-=removed;
-        if(lot.basis!==null)lot.basis=Math.max(0,lot.basis-(lot.unitBasis||0)*removed);
-        consume-=removed;
-      }
-      if(move>tolerance)destination.push({qty:move,basis:null,unitBasis:null,date:tx.date,type:'Transfer (basis unknown)',sequence:currentOrder});
-      continue;
-    }
-    if(tx.type!=='Sell')continue;
-    const lots=lotsFor(asset,accountKey(tx));
+  // Removes a quantity from the lots with the chosen method and returns what it cost.
+  const takeLots=(lots,quantity)=>{
     lots.sort((a,b)=>a.sequence-b.sequence);
-    let remaining=qty,costBasis=0,unknownQty=0;
+    let remaining=quantity,costBasis=0,unknownQty=0;
     const matches=[];
     if(method==='Average Cost'){
       const knownLots=lots.filter(lot=>lot.basis!==null&&lot.qty>tolerance);
@@ -332,8 +298,58 @@ function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
     }
     unknownQty+=Math.max(0,remaining);
     if(remaining>tolerance)matches.push({date:'',type:'Unmatched',quantity:remaining,basis:null});
+    return{costBasis,unknownQty,matches};
+  };
+  // A fee paid in coins uses those coins up, so it costs what they cost. Coins without a known cost count at their price that day.
+  const chargeFee=tx=>{
+    const quantity=TxFlows.separateFee(tx),fee=feeOf(tx);
+    if(quantity<=tolerance)return fee;
+    const used=takeLots(lotsFor(String(tx.feeAsset).trim().toUpperCase(),accountKey(tx)),quantity);
+    if(cashFeesOnly)return fee;
+    return used.unknownQty<=tolerance?used.costBasis:fee===null?null:used.costBasis+fee*used.unknownQty/quantity;
+  };
+  let eventOrder=0;
+  for(const {tx} of ordered){
+    const currentOrder=eventOrder++;
+    const asset=WalletSync.assetId(tx);
+    const qty=Number(tx.qty);
+    if(!asset||!Number.isFinite(qty)||qty<=0)continue;
+    if(['Buy','Reward','Deposit'].includes(tx.type)){
+      if(pairedDeposits.has(tx))continue;
+      const basis=tx.type==='Deposit'?null:transactionPrice(tx);
+      const lot={qty,basis,unitBasis:basis===null?null:basis/qty,date:tx.date,type:tx.type,sequence:currentOrder};
+      lotsFor(asset,accountKey(tx),true).push(lot);
+      const fee=chargeFee(tx);
+      if(basis!==null&&lot.qty>tolerance){lot.basis=fee===null?null:lot.basis+fee;lot.unitBasis=fee===null?null:lot.basis/lot.qty}
+      continue;
+    }
+    const transfer=transferOut.get(tx);
+    if(transfer){
+      const source=lotsFor(asset,accountKey(tx)),destination=lotsFor(asset,accountKey(transfer.deposit),true);
+      let consume=transfer.consume,move=transfer.quantity;
+      for(const lot of [...source].sort((a,b)=>a.sequence-b.sequence)){
+        if(consume<=tolerance)break;
+        if(lot.qty<=tolerance)continue;
+        const removed=Math.min(consume,lot.qty),moved=Math.min(move,removed);
+        if(moved>tolerance){
+          const basis=lot.unitBasis===null?null:lot.unitBasis*moved;
+          destination.push({...lot,qty:moved,basis});
+          move-=moved;
+        }
+        lot.qty-=removed;
+        if(lot.basis!==null)lot.basis=Math.max(0,lot.basis-(lot.unitBasis||0)*removed);
+        consume-=removed;
+      }
+      if(move>tolerance)destination.push({qty:move,basis:null,unitBasis:null,date:tx.date,type:'Transfer (basis unknown)',sequence:currentOrder});
+      chargeFee(tx);
+      continue;
+    }
+    // Gas without a sale still uses up coins; it is reported as a fee, not as a loss.
+    if(tx.type==='Fee'){takeLots(lotsFor(asset,accountKey(tx)),qty);continue}
+    if(tx.type!=='Sell'){chargeFee(tx);continue}
+    const{costBasis,unknownQty,matches}=takeLots(lotsFor(asset,accountKey(tx)),qty);
     const grossProceeds=transactionPrice(tx);
-    const fee=feeOf(tx);
+    const fee=chargeFee(tx);
     const netProceeds=grossProceeds===null||fee===null?null:grossProceeds-fee;
     const complete=netProceeds!==null&&unknownQty<=tolerance;
     sales.push({tx,asset:WalletSync.assetLabel(asset),qty,grossProceeds,fee,netProceeds,costBasis,unknownQty,complete,gain:complete?netProceeds-costBasis:null,matches});
@@ -985,14 +1001,14 @@ function priceFailureText(failures){
 async function priceMissingTransactions(transactions,onProgress=()=>{}){
   const missing=transactions.filter(tx=>(borrowedPrice(tx)||!(Number(tx.price)>0))&&!TxFlows.isFake(tx));
   const groups=new Map();
-  const tickerOf=tx=>WalletSync.priceTicker(WalletSync.assetId(tx)),unpriceable=new Set();
+  const tickerOf=tx=>priceTickerOf(WalletSync.assetId(tx)),unpriceable=new Set();
   for(const tx of missing){
     const asset=tickerOf(tx);
     if(!asset){unpriceable.add(WalletSync.assetLabel(WalletSync.assetId(tx)));continue}
     if(!groups.has(asset))groups.set(asset,new Set());
     groups.get(asset).add(tx.date);
   }
-  const prices=new Map(),failures=[...unpriceable].map(label=>`${label}: its symbol belongs to another coin, so no price was looked up`);
+  const prices=new Map(),failures=[...unpriceable].map(label=>`${label}: unknown contract, so no price was looked up by name`);
   let completed=0;
   for(const [asset,dateSet] of groups){
     const dates=[...dateSet];
@@ -1050,7 +1066,7 @@ async function fetchLivePrices(){
     const item=holdings[i];
     status.textContent=`Fetching Binance live prices ${i+1}/${holdings.length} (${item.asset})...`;
     try{
-      const ticker=WalletSync.priceTicker(item.id);if(!ticker)throw Error('its symbol belongs to another coin');
+      const ticker=priceTickerOf(item.id);if(!ticker)throw Error('unknown contract, so no price was looked up by name');
       const record=await binanceCurrentPrice(ticker,db.settings.currency);
       db.marketPrices[item.id.toUpperCase()]={source:'Binance',symbol:record.symbol,price:record.price,currency:db.settings.currency,lastUpdatedAt:new Date().toISOString()};
       updated++;
@@ -2243,7 +2259,7 @@ function pricing(){
   const mappingText=Object.entries(mappings).map(([ticker,symbol])=>`${ticker}=${symbol}`).join('\n');
   shell('Pricing',`<div class="grid stats pricing-stats"><section class="card metric-card"><span class="metric-label">Priced transactions</span><strong class="metric">${priced.length}</strong><span class="metric-note">${db.settings.currency} reporting currency</span></section><section class="card metric-card"><span class="metric-label">Missing prices</span><strong class="metric">${missing.length}</strong><span class="metric-note">Require manual or historical review</span></section></div>
   <section class="card"><div class="head"><div><span class="section-eyebrow">MARKET VALUATION</span><h2>Live Binance prices</h2><p class="small">Refreshes current prices for estimated net holdings in ${esc(db.settings.currency)}.</p></div><button class="btn" onclick="fetchLivePrices()">Refresh live prices</button></div><p id="livePriceStatus" class="small" aria-live="polite"></p><div class="tablewrap"><table><thead><tr><th>ASSET</th><th>EST. QUANTITY</th><th>UNIT PRICE</th><th>EST. VALUE</th><th>BINANCE PAIR</th><th>UPDATED</th></tr></thead><tbody>${liveRows}</tbody></table></div><div class="notice">Binance public market-data endpoints do not require an API key. USD prices use USDT/USDC spot pairs (stablecoin-to-USD treated as 1); other reporting currencies use a direct pair or a USDT conversion pair when available. Live values are snapshots and may be unavailable for unsupported assets or pairs.</div></section>
-  <section class="card section"><div class="section-heading"><div><span class="section-eyebrow">ASSET IDENTIFIERS</span><h2>Binance symbol mappings</h2><p class="small">Ticker symbols can be ambiguous. Map a transaction asset to its Binance base-asset symbol; Solana mint IDs can also be mapped once identified.</p></div></div><form id="binanceSymbolForm"><div class="field"><label for="binanceSymbols">One mapping per line: exact transaction ticker=BINANCE_SYMBOL</label><textarea id="binanceSymbols" rows="6" spellcheck="false">${esc(mappingText)}</textarea></div><button class="btn alt" type="submit">Save Binance mappings</button><span id="binanceSymbolStatus" class="small" aria-live="polite"></span></form><p class="small">Only map a token after confirming its contract matches the Binance-listed asset. Example: <code>SPL:mint-address=TOKEN</code>. Mappings are stored in this browser.</p></section>
+  <section class="card section"><div class="section-heading"><div><span class="section-eyebrow">ASSET IDENTIFIERS</span><h2>Binance symbol mappings</h2><p class="small">Ticker symbols can be ambiguous. Map a transaction asset to its Binance base-asset symbol; Solana mint IDs can also be mapped once identified. A token this software does not know is never priced by its name: map its full contract address.</p></div></div><form id="binanceSymbolForm"><div class="field"><label for="binanceSymbols">One mapping per line: exact transaction ticker=BINANCE_SYMBOL</label><textarea id="binanceSymbols" rows="6" spellcheck="false">${esc(mappingText)}</textarea></div><button class="btn alt" type="submit">Save Binance mappings</button><span id="binanceSymbolStatus" class="small" aria-live="polite"></span></form><p class="small">Only map a token after confirming its contract matches the Binance-listed asset. Examples: <code>SPL:mint-address=TOKEN</code>, <code>0xcontract-address=TOKEN</code>. Mappings are stored in this browser.</p></section>
   <section class="card section"><div class="head"><div><h2>Unpriced transactions</h2><div class="small">Fetch Binance historical daily close prices or enter reviewed prices in Transactions.</div></div><button class="btn alt" onclick="fetchMissingPrices()">Fetch missing historical prices</button></div><p id="priceStatus" class="small" aria-live="polite"></p><div class="tablewrap"><table><thead><tr><th>DATE</th><th>ASSET</th><th>TYPE</th><th>QUANTITY</th><th>STATUS</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><div class="notice">Historical transaction prices use Binance daily candle closes (UTC). For fiat reporting currencies other than USD, the app uses a direct quote pair or converts through available USDT spot pairs. Missing pairs and out-of-history dates are reported; verify fetched values before accounting or tax use.</div></section>`);
   document.getElementById('binanceSymbolForm').onsubmit=e=>{e.preventDefault();saveBinanceSymbols()};
 }

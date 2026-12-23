@@ -162,14 +162,14 @@ async function updateFlowPrices(){
     }
     for(const [asset,dates] of wanted){
       const missing=[...dates].filter(date=>!(Number(db.coinPrices[coinPriceKey(asset,date)])>0));if(!missing.length)continue;
-      const ticker=WalletSync.priceTicker(asset),label=WalletSync.assetLabel(asset);if(!ticker)continue;
+      const ticker=priceTickerOf(asset),label=WalletSync.assetLabel(asset);if(!ticker)continue;
       status(`Fetching ${label} prices…`);
       try{const prices=await binanceHistoricalPrices(ticker,missing,db.settings.currency);for(const date of missing){const record=prices.get(date);if(record)db.coinPrices[coinPriceKey(asset,date)]=record.price;else failures.push(`${label} (${date}): no Binance daily price`)}}
       catch(error){failures.push(`${label}: ${error.message}`)}
     }
     db.marketPrices=db.marketPrices||{};
     for(const asset of live){
-      const ticker=WalletSync.priceTicker(asset),label=WalletSync.assetLabel(asset);if(!ticker)continue;
+      const ticker=priceTickerOf(asset),label=WalletSync.assetLabel(asset);if(!ticker)continue;
       status(`Fetching the ${label} price now…`);
       try{const record=await binanceCurrentPrice(ticker,db.settings.currency);db.marketPrices[asset.toUpperCase()]={source:'Binance',symbol:record.symbol,price:record.price,currency:db.settings.currency,lastUpdatedAt:new Date().toISOString()}}
       catch(error){failures.push(`${label}: ${error.message}`)}
