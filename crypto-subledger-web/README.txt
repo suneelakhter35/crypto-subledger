@@ -22,6 +22,9 @@ Block-explorer files: export every tab you use (Transactions, Internal Transacti
 
 BALANCES, LABELS AND GAIN / LOSS (Transactions, or an opened wallet)
 Opening and closing balance: coins held at the start and end of the chosen dates x the price on that day. Without a From date the opening balance is zero. "Balances by coin" shows the quantities. Net cash flow: what came in less what went out and fees, at the price of each transaction. These follow the wallet, coin and date filters only. "Update prices" fetches missing prices from Binance.
+Which coin is it: a coin is known by its network and contract, not by its symbol. Only the network coin and official contracts show a plain name such as ETH or USDC; any other token shows part of its contract, such as ETH (0x1234…abcd), and never joins the real coin's balance or takes its price.
+Fake tokens: tokens that imitate a known coin, use look-alike characters, links or bait words, or show sends this wallet never signed are left out of every total. A token the wallet itself has used is not left out automatically. If a real token is left out, open the wallet and press "Not fake" in step 4.
+Blockchain check: amounts are added exactly, and the closing balance of the network coin is compared with the live balance from the last check. A red message shows any difference.
 Labels: choose one in the LABEL column, or tick several transactions, choose a label and press Apply label. Coins in: Buy, Airdrop, Income, Interest, Staking reward, Mining, Transfer in. Coins out: Sell, Payment, Transfer out. A label never changes the direction or quantity.
 Calculate gain / loss: only transactions labelled Sell or Payment count, and a cost is only known when the purchase is labelled Buy (or income) and has a price. Sales that cannot be calculated are listed with the reason and are not in the total. Same method and figures as Crypto Tax. An estimate, not tax advice.
 

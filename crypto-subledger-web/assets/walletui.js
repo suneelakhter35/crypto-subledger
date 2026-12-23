@@ -8,18 +8,9 @@ const plural=(n,word)=>`${Number(n).toLocaleString('en-US')} ${word}${Number(n)=
 const nextWalletId=()=>Math.max(0,...db.wallets.map(wallet=>Number(wallet.id)||0))+1;
 const isEvmWallet=wallet=>Boolean(wallet&&!isImportedWallet(wallet)&&evmNetworks.some(network=>network.id===wallet.network));
 
-// Quantity per coin, fees included. NFTs and confirmed fake tokens are left out.
-function walletHoldings(rows){
-  const totals=new Map();
-  const move=(asset,change)=>{const key=String(asset||'').toUpperCase();if(key)totals.set(key,(totals.get(key)||0)+change)};
-  for(const tx of rows){
-    if(tx.spam||tx.nft)continue;
-    const direction=flowDirection(tx);
-    move(tx.asset,direction==='in'?numeric(tx.qty):direction==='out'?-numeric(tx.qty):0);
-    if(TxFlows.separateFee(tx))move(tx.feeAsset,-TxFlows.separateFee(tx));
-  }
-  return [...totals].map(([asset,qty])=>({asset,qty:Math.abs(qty)<1e-12?0:Number(qty.toPrecision(15))}));
-}
+// Quantity per coin, fees included. NFTs and fake tokens are left out.
+const walletHoldings=rows=>TxFlows.holdings(rows);
+const belowZeroText='Possible causes: earlier transactions are missing, a fake token, or another coin with the same symbol.';
 
 // The wallet behind a list entry. Entries that only have transactions get a temporary one.
 function walletOfChoice(choice){
@@ -196,21 +187,21 @@ function walletDetail(choice){
   else if(wallet)action=`<section class="card section"><div class="section-heading"><div><h2>Get transactions into this wallet</h2><p class="small">Import a file, as often as you like: rows already here are skipped. You can also add single transactions by hand.</p></div><div class="row"><button type="button" class="btn" onclick="openFileImport(${attribute})">Import file</button>${wallet.unsaved?'':`<button type="button" class="btn alt" onclick="add(db.wallets.find(item=>Number(item.id)===${Number(wallet.id)}))">+ Add transaction</button>`}</div></div>
     ${wallet.unsaved?'':all.length?`<p class="small">Have a public address for it? Add it as a <button type="button" class="link" onclick="addWallet('wallet')">blockchain wallet</button> to sync. That is a separate wallet, so the same transactions are not counted twice here.</p>`:`<p class="small">Does it have a public address? <button type="button" class="link" onclick="linkWalletAddress(${attribute})">Add the address</button> to sync its transactions from the blockchain.</p>`}</section>`;
   const holdings=walletHoldings(all).filter(item=>item.qty!==0).sort((a,b)=>a.asset.localeCompare(b.asset)),id=Number(wallet?.id),snapshot=wallet&&walletApiBalanceSnapshot(wallet);
-  const holdingsCard=evm&&sync?syncStepsHtml(sync):evm?'':`<section class="card section"><div class="section-heading"><div><h2>Balances</h2><p class="small">Totals of the transactions in this wallet.</p></div>${network&&!wallet.unsaved?`<div class="row"><span class="small">On-chain: <b id="wallet-api-${id}">${snapshot?`${quantity(snapshot.balance)} ${esc(wallet.token)}`:'not checked'}</b> <span id="wallet-api-status-${id}" aria-live="polite"></span></span><button type="button" class="btn alt" onclick="checkWalletApiBalance(${id})">Check on-chain</button></div>`:''}</div><div class="tablewrap"><table><thead><tr><th>COIN</th><th>SOFTWARE BALANCE</th></tr></thead><tbody>${holdings.map(item=>`<tr><td><b>${esc(item.asset)}</b></td><td class="${item.qty<0?'negative-amount':''}">${quantity(item.qty)}${item.qty<0?'<small class="wallet-profile-meta">Below zero: earlier transactions are missing</small>':''}</td></tr>`).join('')||'<tr><td colspan="2" class="empty-state">No balance yet.</td></tr>'}</tbody></table></div></section>`;
-  const assets=[...new Set(all.map(tx=>String(tx.asset||'').toUpperCase()))].sort(),types=[...new Set(all.map(tx=>String(tx.type||'')))].sort();
+  const holdingsCard=evm&&sync?syncStepsHtml(sync):evm?'':`<section class="card section"><div class="section-heading"><div><h2>Balances</h2><p class="small">Totals of the transactions in this wallet.</p></div>${network&&!wallet.unsaved?`<div class="row"><span class="small">On-chain: <b id="wallet-api-${id}">${snapshot?`${quantity(snapshot.balance)} ${esc(wallet.token)}`:'not checked'}</b> <span id="wallet-api-status-${id}" aria-live="polite"></span></span><button type="button" class="btn alt" onclick="checkWalletApiBalance(${id})">Check on-chain</button></div>`:''}</div><div class="tablewrap"><table><thead><tr><th>COIN</th><th>SOFTWARE BALANCE</th></tr></thead><tbody>${holdings.map(item=>`<tr><td><b>${esc(item.asset)}</b></td><td class="${item.qty<0?'negative-amount':''}">${quantity(item.qty)}${item.qty<0?'<small class="wallet-profile-meta">Below zero. ${belowZeroText}</small>':''}</td></tr>`).join('')||'<tr><td colspan="2" class="empty-state">No balance yet.</td></tr>'}</tbody></table></div></section>`;
+  const assets=[...new Set(all.map(WalletSync.assetId))].map(id=>[id,WalletSync.assetLabel(id)]).sort((a,b)=>a[1].localeCompare(b[1])),types=[...new Set(all.map(tx=>String(tx.type||'')))].sort();
   const about=[link?`<a href="${esc(link)}" target="_blank" rel="noopener">${esc(shortAddress(wallet.address))}</a>`:'',plural(all.length,'transaction'),`Last ${imported?'import':'sync'}: ${esc(lastWalletSync(wallet).split(',')[0]||'never')}`,all.length?`<button type="button" class="link" onclick="document.getElementById('walletActivity').scrollIntoView({behavior:'smooth'})">See ↓</button>`:''].filter(Boolean).join(' · ');
   shell('Wallets',`${walletPageBar(choice.key,about,[wallet?.description,wallet?.address,lastWalletSync(wallet)].filter(Boolean).join(' · '),`${evm?`<button type="button" class="btn alt" onclick="openFileImport(${attribute})">Import file</button>`:''}${wallet?`<button type="button" class="btn alt" onclick="editWallet(${attribute})">Edit</button>`:''}${wallet&&!wallet.unsaved?`<button type="button" class="btn warn" onclick="removeWalletProfile(${id})">Delete</button>`:''}`)}
   ${action}${holdingsCard}
   <section class="card section" id="walletActivity"><div class="head"><div><h2>Transactions of ${esc(choice.name)}</h2><p id="walletActivitySummary" class="small" aria-live="polite"></p></div></div>
   <div id="flowBar" class="flow-summary"></div>
-  <div class="filter-grid"><label>Search<input id="walletSearch" placeholder="Coin, date, transaction ID"></label><label>Asset<select id="walletAsset"><option value="">All assets</option>${assets.map(asset=>`<option>${esc(asset)}</option>`).join('')}</select></label><label>Type<select id="walletType"><option value="">All types</option>${types.map(type=>`<option>${esc(type)}</option>`).join('')}</select></label><label>From date<input id="walletFrom" type="date"></label><label>To date<input id="walletTo" type="date"></label></div>
+  <div class="filter-grid"><label>Search<input id="walletSearch" placeholder="Coin, date, transaction ID"></label><label>Asset<select id="walletAsset"><option value="">All assets</option>${assets.map(([id,label])=>`<option value="${esc(id)}">${esc(label)}</option>`).join('')}</select></label><label>Type<select id="walletType"><option value="">All types</option>${types.map(type=>`<option>${esc(type)}</option>`).join('')}</select></label><label>From date<input id="walletFrom" type="date"></label><label>To date<input id="walletTo" type="date"></label></div>
   ${labelToolbarHtml()}<label class="only-unlabelled"><input id="walletUnlabelled" type="checkbox"> Show only unlabelled transactions</label>
   <div id="walletActivityTable"></div></section>`);
   const field=name=>document.getElementById(name),selection=labelSelection('walletActivityTable'),update=()=>{
     const words=field('walletSearch').value.trim().toLowerCase(),asset=field('walletAsset').value,type=field('walletType').value,from=field('walletFrom').value,to=field('walletTo').value;
-    const rows=all.filter(tx=>(!field('walletUnlabelled').checked||TxFlows.needsLabel(tx))&&(!words||[tx.asset,tx.type,tx.date,tx.txHash,tx.from,tx.to,tx.notes].join(' ').toLowerCase().includes(words))&&(!asset||String(tx.asset||'').toUpperCase()===asset)&&(!type||tx.type===type)&&(!from||String(tx.date||'')>=from)&&(!to||String(tx.date||'')<=to)).sort((a,b)=>String(b.time||b.date).localeCompare(String(a.time||a.date)));
+    const rows=all.filter(tx=>(!field('walletUnlabelled').checked||TxFlows.needsLabel(tx))&&(!words||[tx.asset,tx.type,tx.date,tx.txHash,tx.from,tx.to,tx.notes].join(' ').toLowerCase().includes(words))&&(!asset||WalletSync.assetId(tx)===asset)&&(!type||tx.type===type)&&(!from||String(tx.date||'')>=from)&&(!to||String(tx.date||'')<=to)).sort((a,b)=>String(b.time||b.date).localeCompare(String(a.time||a.date)));
     replaceTable(field('walletActivityTable'),table(rows,true));selection.show(rows);
-    showFlowBar({name:choice.name,rows:all,from,to,asset,refresh:update});
+    showFlowBar({name:choice.name,rows:all,from,to,asset,sync,refresh:update});
     field('walletActivitySummary').textContent=`Showing ${rows.length.toLocaleString('en-US')} of ${plural(all.length,'transaction')}.`;
   };
   selection.onChange(update);
