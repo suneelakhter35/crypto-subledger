@@ -2091,3 +2091,21 @@ td .table-actions .btn { white-space: nowrap; }
 .flow-subhead { margin: 0 0 8px; font-size: 15px; }
 .flow-preview { margin-bottom: 8px; }
 @media (max-width: 560px) { .flow-row { grid-template-columns: 1fr; gap: 4px; } .flow-row > label { padding-top: 0; } .column-row { grid-template-columns: 1fr 1.2fr; } .column-row small { display: none; } .wallet-sync-form .btn { margin-top: 0; } }
+.flow-summary { margin: 14px 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.flow-bar-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.flow-chips { display: flex; flex-wrap: wrap; gap: 10px; }
+.flow-chip { min-width: 140px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.flow-chip span { display: block; color: var(--muted); font-size: 12px; }
+.flow-chip b { font-size: 18px; }
+.flow-summary > p { margin: 10px 0 6px; }
+.flow-summary summary { color: var(--accent-ink); font-size: 13px; cursor: pointer; }
+.flow-summary td small { display: block; color: var(--muted); }
+.label-select { width: auto; min-width: 128px; height: 34px; padding: 0 8px; }
+.label-select.unlabelled { border-color: var(--warning); color: var(--muted); }
+.transaction-bulk-toolbar select { width: auto; height: 38px; font-size: 14px; }
+.only-unlabelled { display: inline-flex; align-items: center; gap: 8px; margin: 10px 0; font-size: 13px; }
+.only-unlabelled input { width: auto; }
+.flow-dialog.gain-panel { width: min(620px, 100vw); height: 100vh; max-width: none; max-height: none; margin: 0 0 0 auto; border-radius: 14px 0 0 14px; }
+.gain-card { margin: 14px 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.gain-card h3 { margin: 0 0 6px; }
+.gain-card .report.sub { padding-left: 14px; color: var(--muted); }

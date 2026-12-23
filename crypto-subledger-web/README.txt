@@ -20,6 +20,11 @@ IMPORT A FILE (Wallets, or Import / Export)
 Dates without a time zone are read as UTC. Rows already in the wallet are skipped, so a longer export of the same account can be imported again. For Kraken use Ledgers or Trades for a wallet, not both. Cash rows are left out. Review imported records: conversions, prices in another currency and fees paid in a coin may need manual correction.
 Block-explorer files: export every tab you use (Transactions, Internal Transactions, Token Transfers, NFT Transfers) and add them together.
 
+BALANCES, LABELS AND GAIN / LOSS (Transactions, or an opened wallet)
+Opening and closing balance: coins held at the start and end of the chosen dates x the price on that day. Without a From date the opening balance is zero. "Balances by coin" shows the quantities. Net cash flow: what came in less what went out and fees, at the price of each transaction. These follow the wallet, coin and date filters only. "Update prices" fetches missing prices from Binance.
+Labels: choose one in the LABEL column, or tick several transactions, choose a label and press Apply label. Coins in: Buy, Airdrop, Income, Interest, Staking reward, Mining, Transfer in. Coins out: Sell, Payment, Transfer out. A label never changes the direction or quantity.
+Calculate gain / loss: only transactions labelled Sell or Payment count, and a cost is only known when the purchase is labelled Buy (or income) and has a price. Sales that cannot be calculated are listed with the reason and are not in the total. Same method and figures as Crypto Tax. An estimate, not tax advice.
+
 WALLET SYNC (sidebar > Wallet Sync)
 Step 1 - Sync a wallet
 1. Copy the wallet address from Etherscan (or copy the whole address page link; the network is detected from the link, e.g. basescan.org selects Base).

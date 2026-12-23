@@ -16,7 +16,7 @@ function walletHoldings(rows){
     if(tx.spam||tx.nft)continue;
     const direction=flowDirection(tx);
     move(tx.asset,direction==='in'?numeric(tx.qty):direction==='out'?-numeric(tx.qty):0);
-    if(Number(tx.fee)>0&&tx.feeAsset&&tx.type!=='Fee'&&/^(etherscan|file)-/.test(String(tx.source||'')))move(tx.feeAsset,-numeric(tx.fee));
+    if(TxFlows.separateFee(tx))move(tx.feeAsset,-TxFlows.separateFee(tx));
   }
   return [...totals].map(([asset,qty])=>({asset,qty:Math.abs(qty)<1e-12?0:Number(qty.toPrecision(15))}));
 }
@@ -199,15 +199,19 @@ function walletDetail(choice){
   <div class="row">${evm?`<button type="button" class="btn alt" onclick="openFileImport(${attribute})">Import file</button>`:''}${wallet?`<button type="button" class="btn alt" onclick="editWallet(${attribute})">Edit</button>`:''}${wallet&&!wallet.unsaved?`<button type="button" class="btn warn" onclick="removeWalletProfile(${id})">Delete</button>`:''}</div></section>
   ${action}${holdingsCard}
   <section class="card section" id="walletActivity"><div class="head"><div><h2>Transactions of ${esc(choice.name)}</h2><p id="walletActivitySummary" class="small" aria-live="polite"></p></div></div>
+  <div id="flowBar" class="flow-summary"></div>
   <div class="filter-grid"><label>Search<input id="walletSearch" placeholder="Coin, date, transaction ID"></label><label>Asset<select id="walletAsset"><option value="">All assets</option>${assets.map(asset=>`<option>${esc(asset)}</option>`).join('')}</select></label><label>Type<select id="walletType"><option value="">All types</option>${types.map(type=>`<option>${esc(type)}</option>`).join('')}</select></label><label>From date<input id="walletFrom" type="date"></label><label>To date<input id="walletTo" type="date"></label></div>
+  ${labelToolbarHtml()}<label class="only-unlabelled"><input id="walletUnlabelled" type="checkbox"> Show only unlabelled transactions</label>
   <div id="walletActivityTable"></div></section>`);
-  const field=name=>document.getElementById(name),update=()=>{
+  const field=name=>document.getElementById(name),selection=labelSelection('walletActivityTable'),update=()=>{
     const words=field('walletSearch').value.trim().toLowerCase(),asset=field('walletAsset').value,type=field('walletType').value,from=field('walletFrom').value,to=field('walletTo').value;
-    const rows=all.filter(tx=>(!words||[tx.asset,tx.type,tx.date,tx.txHash,tx.from,tx.to,tx.notes].join(' ').toLowerCase().includes(words))&&(!asset||String(tx.asset||'').toUpperCase()===asset)&&(!type||tx.type===type)&&(!from||String(tx.date||'')>=from)&&(!to||String(tx.date||'')<=to)).sort((a,b)=>String(b.time||b.date).localeCompare(String(a.time||a.date)));
-    field('walletActivityTable').innerHTML=table(rows);
+    const rows=all.filter(tx=>(!field('walletUnlabelled').checked||TxFlows.needsLabel(tx))&&(!words||[tx.asset,tx.type,tx.date,tx.txHash,tx.from,tx.to,tx.notes].join(' ').toLowerCase().includes(words))&&(!asset||String(tx.asset||'').toUpperCase()===asset)&&(!type||tx.type===type)&&(!from||String(tx.date||'')>=from)&&(!to||String(tx.date||'')<=to)).sort((a,b)=>String(b.time||b.date).localeCompare(String(a.time||a.date)));
+    replaceTable(field('walletActivityTable'),table(rows,true));selection.show(rows);
+    showFlowBar({name:choice.name,rows:all,from,to,asset,refresh:update});
     field('walletActivitySummary').textContent=`Showing ${rows.length.toLocaleString('en-US')} of ${plural(all.length,'transaction')}.`;
   };
-  ['walletSearch','walletAsset','walletType','walletFrom','walletTo'].forEach(name=>field(name).addEventListener('input',update));
+  selection.onChange(update);
+  ['walletSearch','walletAsset','walletType','walletFrom','walletTo','walletUnlabelled'].forEach(name=>field(name).addEventListener('input',update));
   update();
   if(syncState.busy)document.querySelectorAll('.sync-busy-disable').forEach(button=>button.disabled=true);
 }
