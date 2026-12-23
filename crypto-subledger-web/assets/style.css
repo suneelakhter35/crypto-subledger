@@ -2016,19 +2016,7 @@ td .table-actions .btn { white-space: nowrap; }
 .link-button:hover { color: var(--negative); }
 @media (max-width: 640px) { .explorer-csv-files li { grid-template-columns: 1fr auto auto; } }
 
-/* CSV import: which wallet the files go into */
-.csv-wallet-pick { margin: 4px 0 8px; }
-.csv-wallet-pick > .field { margin-bottom: 4px; }
-.csv-wallet-overview { margin: 0 0 8px; }
-.csv-new-wallet { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr); gap: 8px; }
-.csv-new-wallet .field { margin: 0; }
-.csv-wallet-chosen { display: flex; flex-wrap: wrap; gap: 8px 28px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
-.csv-wallet-chosen span { display: grid; gap: 2px; min-width: 0; }
-.csv-wallet-chosen small { color: var(--muted); font-size: 11px; }
-.csv-wallet-chosen b { font-weight: 500; overflow-wrap: anywhere; }
-@media (max-width: 900px) { .csv-new-wallet { grid-template-columns: 1fr; } }
-
-/* Wallet chooser (Wallets and Transactions tabs) */
+/* Wallet chooser (Transactions tab) */
 .wallet-chooser { margin-bottom: 16px; }
 .wallet-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; max-height: 268px; overflow-y: auto; padding: 2px; }
 .wallet-choice { display: grid; gap: 3px; min-width: 0; padding: 11px 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -2041,3 +2029,65 @@ td .table-actions .btn { white-space: nowrap; }
 .wallet-choice.active { border-color: var(--accent); background: var(--accent-soft); }
 .wallet-choice.active span { color: var(--accent-ink); font-weight: 600; }
 #walletActivity { scroll-margin-top: 80px; }
+
+/* Wallet list, opened wallet, Add wallet and file import */
+.wallet-tabs, .flow-tabs { display: grid; grid-template-columns: 1fr 1fr; margin: 0 0 14px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.wallet-tabs { max-width: 520px; }
+.wallet-tabs button, .flow-tabs button { padding: 11px 12px; border: 0; background: var(--surface-2); color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
+.wallet-tabs button.active, .flow-tabs button.active { background: var(--accent-soft); color: var(--accent-ink); box-shadow: inset 0 -2px 0 var(--accent); }
+.wallet-tabs button:focus-visible, .flow-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.wallet-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.wallet-toolbar input { flex: 1 1 200px; max-width: 320px; height: 38px; }
+.wallet-link { padding: 0; border: 0; background: none; color: var(--accent-ink); font: inherit; font-weight: 600; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.wallet-list td:last-child, table:has(.wallet-list) th:last-child { position: sticky; right: 0; background: var(--surface); }
+.wallet-back { display: inline-block; margin-bottom: 12px; color: var(--accent-ink); font-weight: 500; }
+.wallet-hero { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 14px; }
+.wallet-hero > div:first-child { min-width: 0; }
+.wallet-hero h2 { margin: 4px 0; font-size: 22px; }
+.wallet-hero p { margin: 4px 0; }
+.wallet-hero-address { overflow-wrap: anywhere; font-size: 13px; }
+.wallet-sync-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+.wallet-sync-form .field { flex: 0 1 380px; margin: 0; }
+.wallet-sync-form .btn { height: 40px; margin-top: 23px; }
+.import-export-actions.import-ways { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.import-ways > div { display: flex; flex-direction: column; }
+.import-ways > div > .row { margin-top: auto; padding-top: 10px; }
+.wallet-list small, .wallet-hero ~ .section td small.wallet-profile-meta { display: block; }
+.wallet-hero ~ .section .section-heading > .row { flex-shrink: 0; }
+.flow-dialog { width: min(640px, 95vw); max-height: 92vh; overflow-y: auto; padding: 22px 24px; }
+.flow-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+.flow-head h2 { margin: 0; }
+.flow-close { width: 34px; height: 34px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 24px; line-height: 1; cursor: pointer; }
+.flow-close:hover { background: var(--surface-2); }
+.flow-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; margin: 10px 0 16px; }
+.flow-tiles button { padding: 11px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); color: inherit; font: inherit; font-weight: 500; cursor: pointer; }
+.flow-tiles button:hover, .flow-tiles button.active { border-color: var(--accent); }
+.flow-tiles button.active { background: var(--accent-soft); color: var(--accent-ink); }
+.flow-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 10px; align-items: start; margin-bottom: 12px; }
+.flow-row > label { padding-top: 10px; font-weight: 500; }
+.flow-row input, .flow-row select, .flow-field input, .flow-field select { width: 100%; height: 40px; }
+.flow-row small, .flow-field small { display: block; margin-top: 4px; color: var(--muted); }
+.flow-field { margin: 0 0 14px; }
+.flow-field label { display: block; margin-bottom: 5px; font-weight: 500; }
+.flow-actions { display: flex; justify-content: space-between; gap: 10px; margin-top: 18px; }
+.flow-steps { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0 0 20px; padding: 0 0 16px; border-bottom: 1px solid var(--line); list-style: none; }
+.flow-steps li { position: relative; display: grid; justify-items: center; gap: 7px; color: var(--muted); font-size: 13px; text-align: center; }
+.flow-steps li + li::before { content: ""; position: absolute; top: 17px; right: calc(50% + 24px); left: calc(-50% + 24px); height: 1px; background: var(--accent); opacity: .5; }
+.flow-steps b { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--accent); border-radius: 50%; color: var(--accent-ink); }
+.flow-steps li.active b { background: var(--accent); color: var(--surface); }
+.flow-steps li.active, .flow-steps li.done { color: var(--text); font-weight: 500; }
+.file-drop { position: relative; display: grid; justify-items: center; gap: 4px; margin: 14px 0; padding: 30px 16px; border: 2px dashed var(--line); border-radius: 10px; background: var(--surface-2); text-align: center; cursor: pointer; }
+.file-drop:hover, .file-drop.over, .file-drop:focus-within { border-color: var(--accent); }
+.file-drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.file-drop span { color: var(--muted); }
+.template-columns { display: flex; flex-wrap: wrap; gap: 5px; }
+.template-columns span { padding: 3px 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-2); font-size: 12px; }
+.column-map { display: grid; gap: 6px; margin: 10px 0 14px; }
+.column-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr); gap: 10px; align-items: center; font-size: 13px; }
+.column-row select { width: 100%; height: 34px; }
+.column-row small { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.column-more summary { padding: 6px 0; color: var(--muted); font-size: 13px; cursor: pointer; }
+.column-more .column-row { margin-top: 6px; }
+.flow-subhead { margin: 0 0 8px; font-size: 15px; }
+.flow-preview { margin-bottom: 8px; }
+@media (max-width: 560px) { .flow-row { grid-template-columns: 1fr; gap: 4px; } .flow-row > label { padding-top: 0; } .column-row { grid-template-columns: 1fr 1.2fr; } .column-row small { display: none; } .wallet-sync-form .btn { margin-top: 0; } }
