@@ -138,6 +138,68 @@
     return fraction ? `${whole}.${fraction}` : whole.toString();
   }
 
+  // ---- Asset identity and exact amounts -------------------------------------
+  // Anyone can create a token called "ETH", so a symbol alone never identifies a token. The network coin and
+  // the official contracts above keep their plain ticker; every other token is its chain and contract.
+  const assetNames = new Map();
+  const PRICED_AS = { 'USDC.E': 'USDC', USDBC: 'USDC' };
+
+  function chainOf(tx) {
+    return Number(tx.chainId) || Number((NETWORKS.find(network => network.name === tx.network) || {}).chainId) || 0;
+  }
+  function officialSymbol(chainId, contract) {
+    const listed = Object.entries(KNOWN_TOKENS[Number(chainId)] || {}).filter(([, list]) => list.includes(contract));
+    return (listed.find(([, list]) => list[0] === contract) || listed[0] || [''])[0];
+  }
+  function assetId(tx) {
+    const symbol = String(tx.asset || '').trim().toUpperCase(), contract = lower(tx.tokenContract);
+    if (!contract) return symbol;
+    const chain = chainOf(tx), official = tx.nft ? '' : officialSymbol(chain, contract);
+    if (official) return official;
+    const id = `${chain}:${contract}${tx.nft ? `#${tx.tokenId ?? ''}` : ''}`;
+    if (!assetNames.has(id)) assetNames.set(id, symbol);
+    return id;
+  }
+  // What the user reads: "ETH", or "ETH (0x1234…abcd)" for a token that only borrows the symbol.
+  function assetLabel(id) {
+    if (!assetNames.has(id)) return id;
+    const contract = id.slice(id.indexOf(':') + 1).split('#')[0];
+    return `${assetNames.get(id)} (${contract.slice(0, 6)}…${contract.slice(-4)})`;
+  }
+  // The ticker that may be used to look up a market price; '' when the symbol belongs to another coin.
+  function priceTicker(id) {
+    if (!assetNames.has(id)) return PRICED_AS[id] || id;
+    const symbol = assetNames.get(id);
+    return id.includes('#') || knownContractsFor(id.slice(0, id.indexOf(':')), symbol) ? '' : symbol;
+  }
+
+  // Amounts are added up as whole numbers with 36 decimal places, never as floating-point numbers.
+  const UNIT_PLACES = 36;
+  function toUnits(value) {
+    const match = String(value ?? '').trim().match(/^(-?)(\d*)\.?(\d*)(?:e([+-]?\d+))?$/i);
+    if (!match || !(match[2] + match[3])) return 0n;
+    const shift = UNIT_PLACES - match[3].length + Number(match[4] || 0);
+    if (shift > 1000) return 0n;
+    const digits = BigInt(match[2] + match[3]);
+    const units = shift >= 0 ? digits * 10n ** BigInt(shift) : digits / 10n ** BigInt(-shift);
+    return match[1] ? -units : units;
+  }
+  function unitsText(units) {
+    return units < 0n ? `-${toDecimalString(-units, UNIT_PLACES)}` : toDecimalString(units, UNIT_PLACES);
+  }
+  // The exact chain amount, unless the user has since changed the quantity or fee by hand.
+  function exactFee(tx) {
+    if (!/^\d+$/.test(String(tx.feeRawWei ?? ''))) return '';
+    const text = toDecimalString(tx.feeRawWei, 18);
+    return Number(text) === Number(tx.fee) ? text : '';
+  }
+  function exactQty(tx) {
+    if (tx.type === 'Fee' && Number(tx.qty) === Number(tx.fee) && exactFee(tx)) return exactFee(tx);
+    return tx.qtyExact !== undefined && Number(tx.qtyExact) === Number(tx.qty) ? String(tx.qtyExact) : '';
+  }
+  const qtyUnits = tx => toUnits(exactQty(tx) || tx.qty);
+  const feeUnits = tx => toUnits(exactFee(tx) || tx.fee);
+
   function gasFeeWei(row) {
     try {
       return (BigInt(String(row.gasUsed || '0')) * BigInt(String(row.gasPrice || '0'))).toString();
@@ -323,6 +385,16 @@
       });
     }
 
+    // Etherscan does not number token events, so one transaction that moves the same symbol twice would give
+    // both records the same key and lose one. The first keeps the plain key, so earlier syncs still match.
+    const usedKeys = new Set();
+    const uniqueKey = (key, detail) => {
+      let result = key;
+      if (usedKeys.has(result)) result = `${key}:${detail}`;
+      for (let n = 2; usedKeys.has(result); n++) result = `${key}:${detail}:${n}`;
+      usedKeys.add(result);
+      return result;
+    };
     const internalIndex = {};
     for (const row of datasets.txlistinternal || []) {
       const hash = lower(row.hash);
@@ -390,7 +462,7 @@
         tokenId: kind === 'erc20' ? undefined : String(row.tokenID ?? ''), nft: kind !== 'erc20' || undefined,
         txHash: hash, from, to, logIndex: row.logIndex, blockNumber: String(row.blockNumber || ''), eventKind: kind,
         explorerUrl: explorerTxUrl(network, hash), source,
-        sourceKey: `${source}:${hash}:${eventIndex}:${symbol}${nftPart}`,
+        sourceKey: uniqueKey(`${source}:${hash}:${eventIndex}:${symbol}${nftPart}`, `${contract}:${from}:${to}:${row.value ?? qtyText}`),
         notes: `${network.name} ${kind.toUpperCase()} ${type.toLowerCase()} ${outgoing ? `to ${to}` : `from ${from}`}`
       });
     };
@@ -453,11 +525,16 @@
 
   function signedChange(tx, network) {
     const type = lower(tx.type);
-    const qty = Number(tx.qty) || 0;
-    let change = IN_TYPES.has(type) ? qty : OUT_TYPES.has(type) ? -qty : 0;
+    const qty = Number(tx.qty) || 0, units = qtyUnits(tx);
+    const change = IN_TYPES.has(type) ? qty : OUT_TYPES.has(type) ? -qty : 0;
     const feeAsset = String(tx.feeAsset || '').toUpperCase();
     const feeApplies = Number(tx.fee) > 0 && type !== 'fee' && feeAsset === network.nativeAsset;
-    return { change, fee: feeApplies ? Number(tx.fee) : 0 };
+    return {
+      change, fee: feeApplies ? Number(tx.fee) : 0,
+      changeUnits: IN_TYPES.has(type) ? units : OUT_TYPES.has(type) ? -units : 0n, feeUnits: feeApplies ? feeUnits(tx) : 0n,
+      // Records saved by old versions have no exact amount, so their total can be off in the last digits.
+      rounded: Boolean(tx.txHash) && ((change !== 0 && !exactQty(tx)) || (feeApplies && !exactFee(tx)))
+    };
   }
 
   function softwareBalances(transactions, address, chainId) {
@@ -466,16 +543,27 @@
     const ensure = (key, tx) => balances[key] || (balances[key] = {
       key, asset: key === 'native' ? network.nativeAsset : String(tx.asset || '').toUpperCase(),
       contract: key === 'native' || key.startsWith('symbol:') ? '' : key, name: tx.tokenName || '',
-      decimals: key === 'native' ? 18 : tx.tokenDecimals, qty: 0, count: 0
+      decimals: key === 'native' ? 18 : tx.tokenDecimals, qty: 0, units: 0n, count: 0
     });
     for (const tx of transactions) {
       if (!belongsToWallet(tx, address, network) || tx.nft) continue;
       const key = assetKey(tx, network);
       const entry = ensure(key, tx);
-      const { change, fee } = signedChange(tx, network);
-      entry.qty += change;
+      const { changeUnits, feeUnits: fee, rounded } = signedChange(tx, network);
+      entry.units += changeUnits;
       entry.count++;
-      if (fee) ensure('native', { asset: network.nativeAsset }).qty -= fee;
+      if (rounded) entry.rounded = true;
+      if (fee) {
+        const native = ensure('native', { asset: network.nativeAsset });
+        native.units -= fee;
+        if (rounded) native.rounded = true;
+      }
+    }
+    for (const entry of Object.values(balances)) {
+      entry.exact = unitsText(entry.units);
+      entry.qty = Number(entry.exact);
+      // Optimism and Base also charge an L1 data fee that is not in the records.
+      if (network.opStack) entry.rounded = true;
     }
     return balances;
   }
@@ -492,11 +580,14 @@
       const chain = onchain[key] || null;
       const softwareQty = local ? local.qty : 0;
       const chainQty = chain && Number.isFinite(chain.qty) ? chain.qty : null;
-      const difference = chainQty === null ? null : chainQty - softwareQty;
+      const exact = chainQty !== null && chain.exact !== undefined && (!local || (local.exact !== undefined && !local.rounded));
+      const gap = exact ? unitsText(toUnits(chain.exact) - toUnits(local ? local.exact : 0)) : '';
+      const difference = chainQty === null ? null : exact ? Number(gap) : chainQty - softwareQty;
+      const same = exact ? gap === '0' : chainQty !== null && nearlyEqual(chainQty, softwareQty);
       return {
         key, asset: (local || chain).asset, contract: (local || chain).contract || '', name: (local || chain).name || '',
-        software: softwareQty, onchain: chainQty, difference,
-        status: chainQty === null ? (chain && chain.error ? 'error' : 'not-checked') : nearlyEqual(chainQty, softwareQty) ? 'match' : 'difference',
+        software: softwareQty, onchain: chainQty, difference, differenceExact: gap,
+        status: chainQty === null ? (chain && chain.error ? 'error' : 'not-checked') : same ? 'match' : 'difference',
         error: chain && chain.error ? chain.error : ''
       };
     }).sort((a, b) => (a.key === 'native' ? -1 : b.key === 'native' ? 1 : 0) || String(a.asset).localeCompare(String(b.asset)));
@@ -606,7 +697,9 @@
 
   function knownContractsFor(chainId, symbol) {
     const table = KNOWN_TOKENS[Number(chainId)] || {};
-    return Object.prototype.hasOwnProperty.call(table, symbol) ? table[symbol] : null;
+    if (Object.prototype.hasOwnProperty.call(table, symbol)) return table[symbol];
+    // Only BNB Smart Chain has widely used tokens that are really called BTC or ETH.
+    return Number(chainId) !== 56 && ['BTC', 'ETH'].includes(symbol) ? [] : null;
   }
 
   function isOfficialContract(chainId, contract) {
@@ -636,13 +729,17 @@
     const priced = options.isPriced || (() => false);
     const tokens = new Map();
     const sentHashes = walletSentHashes(transactions, address, chainId);
+    const calledContracts = new Set();
+    for (const tx of transactions) if (!tx.tokenContract && lower(tx.from) === wallet && belongsToWallet(tx, address, network)) calledContracts.add(lower(tx.to));
     for (const tx of transactions) {
       if (!belongsToWallet(tx, address, network)) continue;
       if (!tx.tokenContract) continue;
       const contract = lower(tx.tokenContract);
-      if (!tokens.has(contract)) tokens.set(contract, { contract, symbol: String(tx.tokenSymbolRaw || tx.asset || ''), name: String(tx.tokenName || ''), records: [], incoming: 0, outgoing: 0, spoofedIds: [], nft: Boolean(tx.nft) });
+      if (!tokens.has(contract)) tokens.set(contract, { contract, symbol: String(tx.tokenSymbolRaw || tx.asset || ''), name: String(tx.tokenName || ''), records: [], incoming: 0, outgoing: 0, spoofedIds: [], units: 0n, used: calledContracts.has(contract), nft: Boolean(tx.nft) });
       const token = tokens.get(contract);
       token.records.push(tx);
+      token.units += signedChange(tx, network).changeUnits;
+      if (tx.txHash && sentHashes.has(lower(tx.txHash))) token.used = true;
       if (lower(tx.type) === 'deposit') token.incoming++;
       if (lower(tx.type) === 'withdrawal' || lower(tx.type) === 'sell') {
         token.outgoing++;
@@ -661,13 +758,38 @@
       if (NON_ASCII.test(token.symbol) || NON_ASCII.test(token.name)) strong.push('Uses look-alike or hidden characters to imitate a real token');
       const official = knownContractsFor(chainId, symbol);
       if (official) strong.push(`Uses the ${symbol} symbol but is not the official ${symbol} contract on ${network.name}`);
+      const looksFake = strong.length > 0;
       if (token.spoofed && sentHashes.size) strong.push(`${token.spoofed} fake "sent" transfer${token.spoofed === 1 ? '' : 's'} in transactions this wallet never signed (address poisoning)`);
       if (!official && token.incoming && !token.outgoing && !token.nft && !token.records.some(priced)) weak.push('Only ever received, never sent, and has no market price');
       if (token.nft && token.incoming && !token.outgoing && (URL_PATTERN.test(text) || BAIT_PATTERN.test(text))) strong.push('Unsolicited NFT with a link or bait name');
       if (!strong.length && !weak.length) continue;
-      results.push({ ...token, reasons: [...strong, ...weak], verdict: strong.length ? 'likely' : 'review' });
+      // Left out of every total without asking, unless the wallet itself ever used the token. Unsigned sends alone
+      // are not proof (gasless trades look the same) until more was "sent" than the wallet ever received.
+      const excluded = strong.length > 0 && !token.used && (looksFake || token.units < 0n);
+      results.push({ ...token, reasons: [...strong, ...weak], verdict: strong.length ? 'likely' : 'review', excluded });
     }
     return results.sort((a, b) => (a.verdict === b.verdict ? 0 : a.verdict === 'likely' ? -1 : 1) || a.symbol.localeCompare(b.symbol));
+  }
+
+  // Every record of a token that is left out of the totals, over all wallets.
+  // trusted: [{ chainId, contract }], the tokens the user marked as not fake.
+  function likelyFakeRecords(transactions, trusted = []) {
+    const wallets = new Map();
+    for (const tx of transactions) {
+      const chain = chainOf(tx);
+      if (!tx.wallet || !networkByChain(chain)) continue;
+      const key = `${chain}:${lower(tx.wallet)}`;
+      if (!wallets.has(key)) wallets.set(key, { chain, address: tx.wallet, rows: [], tokens: false });
+      wallets.get(key).rows.push(tx);
+      if (tx.tokenContract) wallets.get(key).tokens = true;
+    }
+    const fakes = new Set();
+    for (const { chain, address, rows, tokens } of wallets.values()) {
+      if (!tokens) continue;
+      const trustedContracts = trusted.filter(item => Number(item.chainId) === chain).map(item => item.contract);
+      for (const token of fakeTokenCandidates(rows, address, chain, { trustedContracts })) if (token.excluded) token.records.forEach(tx => fakes.add(tx));
+    }
+    return fakes;
   }
 
   // ---- Block-explorer CSV exports (Etherscan, BscScan, Basescan, Arbiscan, Polygonscan, Snowscan) ----
@@ -826,6 +948,7 @@
   return {
     NETWORKS, KNOWN_TOKENS, DATASETS,
     networkByChain, parseAddressInput, toDecimalString, friendlyError,
+    assetId, assetLabel, priceTicker, toUnits, unitsText, qtyUnits, feeUnits, likelyFakeRecords,
     callEtherscan, fetchDataset, fetchHistory, normalizeHistory,
     softwareBalances, compareBalances, diagnose, projectAfterFixes, residualCauses,
     fakeTokenCandidates, isOfficialContract, walletSentHashes, assetKey, belongsToWallet,

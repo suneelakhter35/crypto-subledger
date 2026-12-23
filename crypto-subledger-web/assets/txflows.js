@@ -1,9 +1,9 @@
 // Labels, opening / closing balances and net cash flow. No page code here, so it can be tested on its own.
 (function (root, factory) {
-  const flows = factory();
+  const flows = factory(typeof module === 'object' && module.exports ? require('./walletsync.js') : root.WalletSync);
   if (typeof module === 'object' && module.exports) module.exports = flows;
   else root.TxFlows = flows;
-})(typeof globalThis === 'object' ? globalThis : this, function () {
+})(typeof globalThis === 'object' ? globalThis : this, function (WalletSync) {
   'use strict';
 
   // A label decides how a transaction is treated: `type` is what the accounting and tax code reads.
@@ -23,6 +23,13 @@
   const IN = new Set(['Buy', 'Deposit', 'Reward']);
   const OUT = new Set(['Sell', 'Withdrawal', 'Fee']);
   const number = value => Number.isFinite(Number(value)) ? Number(value) : 0;
+
+  // The one rule for what belongs in a total: not a fake token (confirmed by the user, or found by
+  // WalletSync.likelyFakeRecords), and not an NFT, which has no coin quantity.
+  let fakes = new Set();
+  function setFakes(records) { fakes = records; }
+  function isFake(tx) { return Boolean(tx.spam) || fakes.has(tx); }
+  function counts(tx) { return !isFake(tx) && !tx.nft; }
 
   function sideOf(tx) { return IN.has(tx.type) ? 'in' : OUT.has(tx.type) ? 'out' : ''; }
 
@@ -45,7 +52,7 @@
     if (side) return LABELS.filter(label => label.side === side);
     return tx.txHash ? [] : LABELS;
   }
-  function needsLabel(tx) { return !tx.spam && !tx.nft && !labelOf(tx) && labelsFor(tx).length > 0; }
+  function needsLabel(tx) { return counts(tx) && !labelOf(tx) && labelsFor(tx).length > 0; }
 
   // Bulk choice "transfer" fits both directions. An empty id removes the label again.
   function labelChange(tx, id) {
@@ -62,30 +69,51 @@
     return number(tx.fee) > 0 && tx.feeAsset && tx.type !== 'Fee' && /^(etherscan|file|exchange)-/.test(String(tx.source || '')) ? number(tx.fee) : 0;
   }
 
-  const clean = value => Math.abs(value) < 1e-12 ? 0 : Number(value.toPrecision(15));
+  // The number to show; the exact text is kept next to it. Leftovers of rounded file amounts count as zero.
+  const shown = exact => Math.abs(Number(exact)) < 1e-12 ? 0 : Number(exact);
+
+  // Coins held after the given transactions, fees included, added up exactly.
+  function holdings(transactions, sourceOf = () => '') {
+    const totals = new Map();
+    const move = (id, units, tx) => {
+      if (!id) return;
+      if (!totals.has(id)) totals.set(id, { id, asset: WalletSync.assetLabel(id), units: 0n, activity: 0, sources: new Set() });
+      const item = totals.get(id);
+      item.units += units; item.activity++; item.sources.add(sourceOf(tx));
+    };
+    for (const tx of transactions) {
+      if (!counts(tx)) continue;
+      const side = sideOf(tx);
+      if (side) move(WalletSync.assetId(tx), side === 'in' ? WalletSync.qtyUnits(tx) : -WalletSync.qtyUnits(tx), tx);
+      if (separateFee(tx)) move(String(tx.feeAsset).trim().toUpperCase(), -WalletSync.feeUnits(tx), tx);
+    }
+    return [...totals.values()].map(({ units, ...item }) => ({ ...item, exact: WalletSync.unitsText(units), qty: shown(WalletSync.unitsText(units)), sources: [...item.sources] }));
+  }
 
   // from / to: 'YYYY-MM-DD' or ''. unitPrice(tx) and feePrice(tx) give the recorded price or null.
   // balancePrice(asset, 'opening' | 'closing') gives { price, ... } or null.
   function summarize(transactions, { from = '', to = '', asset = '', unitPrice, feePrice, balancePrice }) {
     const coins = new Map();
-    const coin = name => {
-      const key = String(name || '').trim().toUpperCase();
-      if (!coins.has(key)) coins.set(key, { asset: key, opening: 0, in: 0, out: 0, fee: 0, closing: 0 });
-      return coins.get(key);
+    const coin = id => {
+      if (!coins.has(id)) coins.set(id, { id, asset: WalletSync.assetLabel(id), opening: 0n, in: 0n, out: 0n, fee: 0n, closing: 0n });
+      return coins.get(id);
     };
-    const wanted = name => !asset || String(name || '').trim().toUpperCase() === asset;
-    let received = 0, spent = 0, fees = 0, unpriced = 0, count = 0;
+    const wanted = id => !asset || id === asset;
+    let received = 0, spent = 0, fees = 0, unpriced = 0, count = 0, fake = 0;
     for (const tx of transactions) {
       const date = String(tx.date || '');
-      if (tx.spam || tx.nft || (to && date > to)) continue;
+      if (to && date > to) continue;
+      if (isFake(tx)) fake++;
+      if (!counts(tx)) continue;
+      const id = WalletSync.assetId(tx), units = WalletSync.qtyUnits(tx);
       const before = Boolean(from) && date < from, side = sideOf(tx), qty = number(tx.qty);
-      if (wanted(tx.asset)) {
+      if (wanted(id)) {
         if (!before) count++;
         if (side && qty) {
-          const item = coin(tx.asset);
-          if (before) item.opening += side === 'in' ? qty : -qty;
+          const item = coin(id);
+          if (before) item.opening += side === 'in' ? units : -units;
           else {
-            item[side] += qty;
+            item[side] += units;
             const price = unitPrice(tx);
             if (price === null) unpriced++;
             else if (side === 'in') received += qty * price;
@@ -93,12 +121,12 @@
           }
         }
       }
-      const fee = separateFee(tx);
-      if (fee && wanted(tx.feeAsset)) {
-        const item = coin(tx.feeAsset);
-        if (before) item.opening -= fee;
+      const fee = separateFee(tx), feeId = String(tx.feeAsset || '').trim().toUpperCase();
+      if (fee && wanted(feeId)) {
+        const item = coin(feeId), feeUnits = WalletSync.feeUnits(tx);
+        if (before) item.opening -= feeUnits;
         else {
-          item.fee += fee;
+          item.fee += feeUnits;
           const price = feePrice(tx);
           if (price === null) unpriced++;
           else fees += fee * price;
@@ -109,7 +137,7 @@
       let total = 0; const missing = [];
       for (const item of coins.values()) {
         if (item[key] === 0) continue;
-        const found = balancePrice(item.asset, key);
+        const found = balancePrice(item.id, key);
         item[`${key}Price`] = found;
         if (found) total += item[key] * found.price;
         else missing.push(item.asset);
@@ -117,15 +145,16 @@
       return { total, missing };
     };
     for (const item of coins.values()) {
-      item.closing = clean(item.opening + item.in - item.out - item.fee);
-      for (const key of ['opening', 'in', 'out', 'fee']) item[key] = clean(item[key]);
+      item.closing = item.opening + item.in - item.out - item.fee;
+      item.exact = {};
+      for (const key of ['opening', 'in', 'out', 'fee', 'closing']) { item.exact[key] = WalletSync.unitsText(item[key]); item[key] = shown(item.exact[key]); }
     }
     return {
-      count, received, spent, fees, net: received - spent - fees, unpriced,
+      count, fake, received, spent, fees, net: received - spent - fees, unpriced,
       opening: value('opening'), closing: value('closing'),
       coins: [...coins.values()].filter(item => item.opening || item.in || item.out || item.fee).sort((a, b) => a.asset.localeCompare(b.asset))
     };
   }
 
-  return { LABELS, sideOf, labelOf, labelsFor, needsLabel, labelChange, separateFee, summarize };
+  return { LABELS, sideOf, labelOf, labelsFor, needsLabel, labelChange, separateFee, setFakes, isFake, counts, holdings, summarize };
 });

@@ -1,6 +1,6 @@
 // Transaction labels, the balance bar above a transaction list, and the Gain / loss panel.
 // Both the Transactions page and an opened wallet use these; app.js calls them.
-const flowView={name:'',rows:[],from:'',to:'',asset:'',refresh:null};
+const flowView={name:'',rows:[],from:'',to:'',asset:'',sync:null,refresh:null};
 const dayBefore=date=>new Date(Date.parse(`${date}T00:00:00Z`)-864e5).toISOString().slice(0,10);
 const todayUtc=()=>new Date().toISOString().slice(0,10);
 const coinPriceKey=(asset,date)=>`${String(asset).toUpperCase()}|${date}|${db.settings.currency}`;
@@ -31,9 +31,9 @@ function applyLabel(rows,id){
   }
   if(changed.length){
     // A new Buy or income label can complete the cost of sales that were waiting for it.
-    const assets=new Set(changed.map(([tx])=>String(tx.asset||'').toUpperCase())),touched=new Set(changed.map(([tx])=>tx));
+    const assets=new Set(changed.map(([tx])=>WalletSync.assetId(tx))),touched=new Set(changed.map(([tx])=>tx));
     const tax=calculateTaxResults(db.transactions,db.settings.method,{cashFeesOnly:true});
-    for(const tx of db.transactions)if(touched.has(tx)||(tx.type==='Sell'&&assets.has(String(tx.asset||'').toUpperCase())&&!activeJournalEntry(tx.id)))postTransaction(tx,tax);
+    for(const tx of db.transactions)if(touched.has(tx)||(tx.type==='Sell'&&assets.has(WalletSync.assetId(tx))&&!activeJournalEntry(tx.id)))postTransaction(tx,tax);
     save();
   }
   return{changed:changed.length,skipped,same:rows.length-changed.length-skipped};
@@ -84,8 +84,8 @@ function labelSelection(tableId){
 function balancePriceFinder(from,to){
   const recorded=new Map();
   for(const tx of db.transactions){
-    if(tx.spam||tx.nft||recordedUnitPrice(tx)===null)continue;
-    const asset=String(tx.asset||'').toUpperCase();
+    if(!TxFlows.counts(tx)||recordedUnitPrice(tx)===null)continue;
+    const asset=WalletSync.assetId(tx);
     if(!recorded.has(asset))recorded.set(asset,[]);
     recorded.get(asset).push({date:String(tx.date||''),price:Number(tx.price)});
   }
@@ -111,10 +111,23 @@ const balanceText=side=>side.missing.length&&!side.total?'No price':money(side.t
 function periodText(view=flowView){return view.from&&view.to?`${view.from} to ${view.to}`:view.from?`from ${view.from}`:view.to?`until ${view.to}`:'all dates'}
 function flowNotes(summary){
   const missing=[...new Set([...summary.opening.missing,...summary.closing.missing])],below=summary.coins.filter(item=>item.closing<0).map(item=>item.asset),notes=[];
+  if(summary.fake)notes.push(`${plural(summary.fake,'transaction')} of fake tokens ${summary.fake===1?'is':'are'} left out of these figures.`);
   if(missing.length)notes.push(`No price yet for ${missing.slice(0,5).join(', ')}${missing.length>5?` and ${missing.length-5} more`:''}: left out of the balances.`);
   if(summary.unpriced)notes.push(`${plural(summary.unpriced,'amount')} without a price ${summary.unpriced===1?'is':'are'} left out of the net cash flow.`);
-  if(below.length)notes.push(`${below.slice(0,5).join(', ')} ${below.length===1?'is':'are'} below zero: earlier transactions are missing.`);
+  if(below.length)notes.push(`${below.slice(0,5).join(', ')} ${below.length===1?'is':'are'} below zero. ${belowZeroText}`);
   return notes;
+}
+// Compares the closing balance shown here with the live balance read from the blockchain at the last check.
+function chainCheckHtml(summary){
+  const sync=flowView.sync,network=sync&&syncNetwork(sync);
+  if(!network||(flowView.to&&flowView.to<todayUtc())||(flowView.asset&&flowView.asset!==network.nativeAsset))return'';
+  const coin=esc(network.nativeAsset),chain=sync.onchain?.balances?.native,checked=sync.onchain?.checkedAt;
+  if(!Number.isFinite(chain?.qty))return`<p class="small">${coin} is not compared with the blockchain yet.</p>`;
+  if([sync.lastSyncedAt,sync.csvImportedAt].some(date=>date&&date>checked))return`<p class="small">Transactions were added after the last blockchain check. Check the balances again to compare.</p>`;
+  const item=summary.coins.find(coin=>coin.id===network.nativeAsset),exact=item?.exact.closing||'0',saved=WalletSync.softwareBalances(flowView.rows,sync.address,sync.chainId).native;
+  const row=WalletSync.compareBalances({native:{key:'native',asset:network.nativeAsset,qty:Number(exact),exact,rounded:saved?.rounded}},{native:chain})[0],when=esc(new Date(checked).toLocaleString());
+  if(row.status==='match')return`<p class="small chain-ok">✓ ${coin} closing balance matches the blockchain (${esc(chain.exact||preciseQty(chain.qty))}), checked ${when}.</p>`;
+  return`<div class="sync-message error" role="alert"><b>${coin} does not match the blockchain.</b> These records give ${esc(exact)}, the blockchain has ${esc(chain.exact||preciseQty(chain.qty))} (difference ${esc(row.differenceExact||preciseQty(row.difference))}), checked ${when}. Sync again. If it stays, use Find causes in step 3 of the wallet.</div>`;
 }
 function flowBarHtml(){
   const summary=flowSummary(),notes=flowNotes(summary),open=document.getElementById('flowCoins')?.open;
@@ -122,41 +135,44 @@ function flowBarHtml(){
   const priced=(item,side)=>{const found=item[`${side}Price`];return found?`${money(item[side]*found.price)}<small>at ${esc(moneyIn(found.price,db.settings.currency))} · ${esc(found.date)}</small>`:item[side]?'No price':money(0)};
   return`<div class="flow-bar-head"><div class="flow-chips">${chip('Opening balance',balanceText(summary.opening))}${chip('Closing balance',balanceText(summary.closing))}${chip('Net cash flow',money(summary.net),summary.net>0?'positive-amount':summary.net<0?'negative-amount':'')}</div>
   <div class="row"><button type="button" class="btn alt" id="flowPricesButton" onclick="updateFlowPrices()">Update prices</button><button type="button" class="btn" onclick="openGainLoss()">Calculate gain / loss</button></div></div>
-  <p class="small">${esc(flowView.name)}${flowView.asset?` · ${esc(flowView.asset)}`:''} · ${esc(periodText())}. ${flowView.from?'':'Choose a From date to see an opening balance. '}${notes.map(esc).join(' ')} <span id="flowPricesStatus" aria-live="polite"></span></p>
-  <details id="flowCoins" ${open?'open':''}><summary>Balances by coin</summary><div class="tablewrap"><table><thead><tr><th>COIN</th><th>OPENING</th><th>IN</th><th>OUT</th><th>FEES</th><th>CLOSING</th><th>OPENING VALUE</th><th>CLOSING VALUE</th></tr></thead><tbody>${summary.coins.map(item=>`<tr><td><b>${esc(item.asset)}</b></td><td>${quantity(item.opening)}</td><td>${quantity(item.in)}</td><td>${quantity(item.out)}</td><td>${quantity(item.fee)}</td><td class="${item.closing<0?'negative-amount':''}">${quantity(item.closing)}</td><td>${priced(item,'opening')}</td><td>${priced(item,'closing')}</td></tr>`).join('')||'<tr><td colspan="8" class="empty-state">No movements in this period.</td></tr>'}</tbody></table></div><p class="small">Balances are coins held × their price on that day. Net cash flow is what came in less what went out and fees, at the price of each transaction. The rest of the change in balance is price movement.</p></details>`;
+  <p class="small">${esc(flowView.name)}${flowView.asset?` · ${esc(WalletSync.assetLabel(flowView.asset))}`:''} · ${esc(periodText())}. ${flowView.from?'':'Choose a From date to see an opening balance. '}${notes.map(esc).join(' ')} <span id="flowPricesStatus" aria-live="polite"></span></p>
+  ${chainCheckHtml(summary)}
+  <details id="flowCoins" ${open?'open':''}><summary>Balances by coin</summary><div class="tablewrap"><table><thead><tr><th>COIN</th><th>OPENING</th><th>IN</th><th>OUT</th><th>FEES</th><th>CLOSING</th><th>OPENING VALUE</th><th>CLOSING VALUE</th></tr></thead><tbody>${summary.coins.map(item=>`<tr><td><b>${esc(item.asset)}</b></td><td>${quantity(item.opening)}</td><td>${quantity(item.in)}</td><td>${quantity(item.out)}</td><td>${quantity(item.fee)}</td><td class="${item.closing<0?'negative-amount':''}" title="Exact: ${esc(item.exact.closing)}">${quantity(item.closing)}</td><td>${priced(item,'opening')}</td><td>${priced(item,'closing')}</td></tr>`).join('')||'<tr><td colspan="8" class="empty-state">No movements in this period.</td></tr>'}</tbody></table></div><p class="small">Balances are coins held × their price on that day. Net cash flow is what came in less what went out and fees, at the price of each transaction. The rest of the change in balance is price movement.</p></details>`;
 }
 // The page calls this whenever its list changes, with the wallet's rows and the date / coin filters.
 function showFlowBar(view){
-  Object.assign(flowView,view);
+  Object.assign(flowView,{sync:null},view);
   const element=document.getElementById('flowBar');if(element)element.innerHTML=flowBarHtml();
 }
 // Fetches every price the figures need: transactions, coin fees, and coins held at the start and end.
 async function updateFlowPrices(){
   const status=text=>document.querySelectorAll('#flowPricesStatus,#gainPricesStatus').forEach(element=>{element.textContent=text}),busy=on=>document.querySelectorAll('#flowPricesButton,#gainPricesButton').forEach(button=>{button.disabled=on});
   busy(true);status('Fetching prices from Binance…');
-  const failures=[],coins=new Set(flowView.rows.filter(tx=>!tx.spam&&!tx.nft).flatMap(tx=>[tx.asset,Number(tx.fee)>0?tx.feeAsset:'']).filter(Boolean).map(asset=>String(asset).toUpperCase()));
+  const failures=[],coins=new Set(flowView.rows.filter(TxFlows.counts).flatMap(tx=>[WalletSync.assetId(tx),Number(tx.fee)>0?String(tx.feeAsset||'').toUpperCase():'']).filter(Boolean));
   try{
-    const result=await priceMissingTransactions(db.transactions.filter(tx=>!tx.nft&&coins.has(String(tx.asset||'').toUpperCase())),status);
+    const result=await priceMissingTransactions(db.transactions.filter(tx=>!tx.nft&&coins.has(WalletSync.assetId(tx))),status);
     failures.push(...result.failures);
     db.coinPrices=db.coinPrices||{};
     const wanted=new Map(),want=(asset,date)=>{if(!wanted.has(asset))wanted.set(asset,new Set());wanted.get(asset).add(date)};
-    for(const tx of db.transactions)if(Number(tx.fee)>0&&!tx.spam&&coins.has(String(tx.asset||'').toUpperCase())&&transactionFeeValue(tx)===null&&cryptoFeeAsset(tx))want(cryptoFeeAsset(tx),tx.date);
+    for(const tx of db.transactions)if(Number(tx.fee)>0&&!TxFlows.isFake(tx)&&coins.has(WalletSync.assetId(tx))&&transactionFeeValue(tx)===null&&cryptoFeeAsset(tx))want(cryptoFeeAsset(tx),tx.date);
     const today=todayUtc(),summary=flowSummary(),live=new Set();
     for(const item of summary.coins){
-      if(item.opening)want(item.asset,dayBefore(flowView.from));
-      if(item.closing){if(flowView.to&&flowView.to<today)want(item.asset,flowView.to);else live.add(item.asset)}
+      if(item.opening)want(item.id,dayBefore(flowView.from));
+      if(item.closing){if(flowView.to&&flowView.to<today)want(item.id,flowView.to);else live.add(item.id)}
     }
     for(const [asset,dates] of wanted){
       const missing=[...dates].filter(date=>!(Number(db.coinPrices[coinPriceKey(asset,date)])>0));if(!missing.length)continue;
-      status(`Fetching ${asset} prices…`);
-      try{const prices=await binanceHistoricalPrices(asset,missing,db.settings.currency);for(const date of missing){const record=prices.get(date);if(record)db.coinPrices[coinPriceKey(asset,date)]=record.price;else failures.push(`${asset} (${date}): no Binance daily price`)}}
-      catch(error){failures.push(`${asset}: ${error.message}`)}
+      const ticker=WalletSync.priceTicker(asset),label=WalletSync.assetLabel(asset);if(!ticker)continue;
+      status(`Fetching ${label} prices…`);
+      try{const prices=await binanceHistoricalPrices(ticker,missing,db.settings.currency);for(const date of missing){const record=prices.get(date);if(record)db.coinPrices[coinPriceKey(asset,date)]=record.price;else failures.push(`${label} (${date}): no Binance daily price`)}}
+      catch(error){failures.push(`${label}: ${error.message}`)}
     }
     db.marketPrices=db.marketPrices||{};
     for(const asset of live){
-      status(`Fetching the ${asset} price now…`);
-      try{const record=await binanceCurrentPrice(asset,db.settings.currency);db.marketPrices[asset]={source:'Binance',symbol:record.symbol,price:record.price,currency:db.settings.currency,lastUpdatedAt:new Date().toISOString()}}
-      catch(error){failures.push(`${asset}: ${error.message}`)}
+      const ticker=WalletSync.priceTicker(asset),label=WalletSync.assetLabel(asset);if(!ticker)continue;
+      status(`Fetching the ${label} price now…`);
+      try{const record=await binanceCurrentPrice(ticker,db.settings.currency);db.marketPrices[asset.toUpperCase()]={source:'Binance',symbol:record.symbol,price:record.price,currency:db.settings.currency,lastUpdatedAt:new Date().toISOString()}}
+      catch(error){failures.push(`${label}: ${error.message}`)}
     }
     save();
     flowView.refresh?.();if(document.getElementById('gainLossBody'))renderGainLoss();
@@ -170,7 +186,7 @@ const gainMethod=()=>usesUSTaxProfile()?'FIFO':db.settings.method;
 function gainLossFigures(view=flowView){
   // Costs are matched over the whole subledger, so a coin moved between your wallets keeps its cost.
   const result=calculateTaxResults(db.transactions,gainMethod()),rows=new Set(view.rows);
-  const inPeriod=tx=>rows.has(tx)&&!tx.spam&&(!view.asset||String(tx.asset||'').toUpperCase()===view.asset)&&(!view.from||String(tx.date||'')>=view.from)&&(!view.to||String(tx.date||'')<=view.to);
+  const inPeriod=tx=>rows.has(tx)&&!TxFlows.isFake(tx)&&(!view.asset||WalletSync.assetId(tx)===view.asset)&&(!view.from||String(tx.date||'')>=view.from)&&(!view.to||String(tx.date||'')<=view.to);
   const sales=result.sales.filter(sale=>inPeriod(sale.tx)),done=sales.filter(sale=>sale.complete),period=view.rows.filter(inPeriod);
   const income=new Map(),sum=(list,pick)=>list.reduce((total,item)=>total+pick(item),0);let incomeUnpriced=0;
   for(const label of TxFlows.LABELS)if(label.type==='Reward')income.set(label.name,0);
@@ -192,7 +208,7 @@ function renderGainLoss(){
   const gain=!figures.supported?'Choose a method':!figures.sales.length?money(0):!figures.done.length?'Not complete yet':`${money(figures.gain)}${waiting?' (partial)':''}`;
   const reason=sale=>sale.grossProceeds===null?'No price for the sale':sale.fee===null?'No price for the fee':'Cost not known for '+quantity(sale.unknownQty)+' '+sale.asset;
   const sales=[...figures.sales].sort((a,b)=>Number(a.complete)-Number(b.complete)||String(b.tx.date).localeCompare(String(a.tx.date))),limit=200;
-  body.innerHTML=`<p class="small">${esc(flowView.name)}${flowView.asset?` · ${esc(flowView.asset)}`:''} · ${esc(periodText())} · ${esc(gainMethod())} · calculated ${esc(new Date().toLocaleString())}</p>
+  body.innerHTML=`<p class="small">${esc(flowView.name)}${flowView.asset?` · ${esc(WalletSync.assetLabel(flowView.asset))}`:''} · ${esc(periodText())} · ${esc(gainMethod())} · calculated ${esc(new Date().toLocaleString())}</p>
   ${figures.unlabelled?`<div class="sync-message error">${plural(figures.unlabelled,'transaction')} ${figures.unlabelled===1?'has':'have'} no label. A sale only counts once it is labelled Sell or Payment, and its cost is only known when the purchase is labelled Buy. <button type="button" class="link" onclick="showUnlabelled()">Label them</button></div>`:''}
   <section class="gain-card"><h3>Summary</h3>${line('Realized gain / loss',gain,figures.done.length?tone(figures.gain):'')}${line('Opening balance',balanceText(summary.opening))}${line('Closing balance',balanceText(summary.closing))}${line('Total received',money(summary.received))}${line('Total spent',money(summary.spent+summary.fees))}${line('Net cash flow',money(summary.net),tone(summary.net))}
   <p class="small">${flowNotes(summary).map(esc).join(' ')}</p></section>
