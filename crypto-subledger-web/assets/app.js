@@ -597,12 +597,92 @@ function dashboard(){
   document.getElementById('dashboardRange').onchange=e=>{dashboardRange=e.target.value;render()};
   document.getElementById('reportingCurrency').onchange=e=>{db.settings.currency=e.target.value;save();render()};
 }
+// Wallet chooser: one box, shared by the Wallets and Transactions tabs.
+const WALLET_VIEW_KEY='subledger-wallet-view',NO_WALLET='none';
+const walletKeyCase=key=>/^solana:/i.test(key)?key:key.toLowerCase();
+const walletProfileKey=wallet=>walletKeyCase(`${wallet.network}:${String(wallet.address||'').trim()}`);
+// Every transaction belongs to exactly one key, so the wallet counts add up to the total.
+function walletKeyFinder(){
+  const cache=new Map();
+  return tx=>{
+    if(tx.accountId)return walletKeyCase(String(tx.accountId));
+    if(!isWalletActivity(tx))return NO_WALLET;
+    const name=String(tx.wallet||'').trim(),id=JSON.stringify([tx.source||'',name,tx.network||'',tx.chainId||'']);
+    if(!cache.has(id)){
+      const wallet=db.wallets.find(item=>{
+        const network=walletProfileNetwork(item),address=String(item.address||'').trim();
+        if(tx.network&&network&&tx.network!==network.name)return false;
+        if(tx.chainId&&network?.chainId&&Number(tx.chainId)!==Number(network.chainId))return false;
+        if(!name)return false;
+        return (item.network==='solana'?name===address:name.toLowerCase()===address.toLowerCase())||name.toLowerCase()===String(item.name||'').trim().toLowerCase();
+      });
+      cache.set(id,wallet?walletProfileKey(wallet):`other:${String(tx.source||'').startsWith('exchange-')?tx.source:''}:${tx.network||''}:${name||tx.source}`.toLowerCase());
+    }
+    return cache.get(id);
+  };
+}
+function walletChoices(){
+  const choices=new Map(),keyOf=walletKeyFinder();
+  // A coin profile names the wallet; token profiles of the same address share its entry.
+  for(const wallet of [...db.wallets].sort((a,b)=>Boolean(a.tokenAddress)-Boolean(b.tokenAddress))){
+    const key=walletProfileKey(wallet);
+    if(!choices.has(key))choices.set(key,{key,kind:'wallet',name:wallet.name,detail:`${walletProfileNetwork(wallet)?.name||wallet.network} · ${shortAddress(wallet.address)}`,title:wallet.address,count:0});
+  }
+  for(const sync of db.walletSyncs){
+    const network=syncNetwork(sync);if(!network)continue;
+    const key=walletKeyCase(`${network.id}:${sync.address}`);
+    if(!choices.has(key))choices.set(key,{key,kind:'wallet',name:shortAddress(sync.address),detail:network.name,title:sync.address,count:0});
+  }
+  for(const tx of db.transactions){
+    const key=keyOf(tx);
+    if(!choices.has(key)){
+      const exchange=String(tx.source||'').startsWith('exchange-')||key.startsWith('exchange:');
+      choices.set(key,key===NO_WALLET?{key,kind:'none',name:'No wallet',detail:'Entered without a wallet',title:'',count:0}
+        :{key,kind:exchange?'exchange':'wallet',name:exchange?String(tx.wallet||walletSourceName(tx)):tx.network&&tx.wallet?shortAddress(tx.wallet):walletSourceName(tx),detail:exchange?'Exchange':tx.network||'Wallet',title:String(tx.wallet||''),count:0});
+    }
+    choices.get(key).count++;
+  }
+  const order={wallet:0,exchange:1,none:2};
+  return [...choices.values()].sort((a,b)=>order[a.kind]-order[b.kind]);
+}
+// The chosen wallet is remembered for this browser tab, so both pages show the same one.
+function chosenWallet(choices){
+  const key=sessionStorage.getItem(WALLET_VIEW_KEY);
+  return choices.find(choice=>choice.key===key)||null;
+}
+function transactionsOfWallet(rows,choice){
+  if(!choice)return rows;
+  const keyOf=walletKeyFinder();
+  return rows.filter(tx=>keyOf(tx)===choice.key);
+}
+function walletChooserHtml(choices,chosen,total){
+  const count=(kind,word)=>{const n=choices.filter(choice=>choice.kind===kind).length;return n||kind==='wallet'?`${n} ${word}${n===1?'':'s'}`:''};
+  const card=(index,name,detail,number,active,title='')=>`<button type="button" class="wallet-choice${active?' active':''}" aria-pressed="${active}" data-wallet-index="${index}" title="${esc(title)}" onclick="chooseWalletView(this)"><b>${esc(name)}</b><small>${esc(detail)}</small><span>${number.toLocaleString('en-US')} transaction${number===1?'':'s'}</span></button>`;
+  return `<section class="card wallet-chooser" aria-label="Choose a wallet"><div class="head"><div><h2>Choose a wallet</h2><div class="small">You have <b>${[count('wallet','wallet'),count('exchange','exchange')].filter(Boolean).join(' and ')}</b> in your subledger. Click one to see only its transactions.</div></div></div>
+  <div class="wallet-choices">${card(-1,'All wallets',page==='wallets'?'Wallet and exchange activity':'Every transaction',total,!chosen)}${choices.map((choice,index)=>card(index,choice.name,choice.detail,choice.count,choice===chosen,choice.title)).join('')}</div></section>`;
+}
+function chooseWalletView(button){
+  const choice=button?walletChoices().filter(item=>page!=='wallets'||item.kind!=='none')[Number(button.dataset.walletIndex)]:null;
+  if(choice)sessionStorage.setItem(WALLET_VIEW_KEY,choice.key);else sessionStorage.removeItem(WALLET_VIEW_KEY);
+  // Redraw for the new wallet, keeping the other filters as they were.
+  const filters=[...document.querySelectorAll('.filter-grid input,.filter-grid select')].filter(el=>el.value).map(el=>[el.id,el.value]);
+  render();
+  let last=null;
+  for(const[id,value]of filters){
+    const el=document.getElementById(id);
+    if(el&&(el.tagName!=='SELECT'||[...el.options].some(option=>option.value===value))){el.value=value;last=el}
+  }
+  last?.dispatchEvent(new Event('input'));
+  if(page==='wallets'&&button)document.getElementById('walletActivity')?.scrollIntoView({behavior:'smooth',block:'start'});
+  else document.querySelector('.wallet-choice.active')?.focus({preventScroll:true});
+}
 function transactions(){
+  const choices=walletChoices(),chosen=chosenWallet(choices),scoped=transactionsOfWallet(db.transactions,chosen);
   const countFor=tab=>{
-    if(tab==='review')return db.transactions.filter(t=>t.status==='Needs review').length;
-    if(tab==='priced')return db.transactions.filter(t=>Number(t.price)>0).length;
-    if(tab==='unpriced')return db.transactions.filter(t=>!(Number(t.price)>0)).length;
-    return db.transactions.length;
+    if(tab==='review')return scoped.filter(t=>t.status==='Needs review').length;
+    if(tab==='priced')return scoped.filter(t=>Number(t.price)>0).length;
+    if(tab==='unpriced')return scoped.filter(t=>!(Number(t.price)>0)).length;
+    return scoped.length;
   };
   const tabs=[
     ['all','All transactions'],
@@ -611,22 +691,21 @@ function transactions(){
     ['unpriced','Unpriced']
   ];
   const filteredByTab=()=>{
-    if(transactionTab==='review')return db.transactions.filter(t=>t.status==='Needs review');
-    if(transactionTab==='priced')return db.transactions.filter(t=>Number(t.price)>0);
-    if(transactionTab==='unpriced')return db.transactions.filter(t=>!(Number(t.price)>0));
-    return db.transactions;
+    if(transactionTab==='review')return scoped.filter(t=>t.status==='Needs review');
+    if(transactionTab==='priced')return scoped.filter(t=>Number(t.price)>0);
+    if(transactionTab==='unpriced')return scoped.filter(t=>!(Number(t.price)>0));
+    return scoped;
   };
   const transactionIndexByReference=new Map(db.transactions.map((tx,index)=>[tx,index]));
   const selectedTransactionIndices=new Set();
   let visibleTransactions=[];
-  const assetOptions=[...new Set(db.transactions.map(tx=>String(tx.asset||'').trim().toUpperCase()).filter(Boolean))].sort();
-  const typeOptions=[...new Set(db.transactions.map(tx=>String(tx.type||'').trim()).filter(Boolean))].sort();
-  const categoryOptions=[...new Set(db.transactions.map(transactionCategory))].sort();
-  const sorted=[...filteredByTab()].sort((a,b)=>String(b.date).localeCompare(String(a.date)));
-  shell('Transactions',`<section class="card"><div class="head"><div><h2>Transaction register</h2><div class="small">Add, review, categorize, and manually reconcile records against your records.</div></div><div class="row"><button class="btn" onclick="add()">+ Add</button></div></div>
+  const assetOptions=[...new Set(scoped.map(tx=>String(tx.asset||'').trim().toUpperCase()).filter(Boolean))].sort();
+  const typeOptions=[...new Set(scoped.map(tx=>String(tx.type||'').trim()).filter(Boolean))].sort();
+  const categoryOptions=[...new Set(scoped.map(transactionCategory))].sort();
+  shell('Transactions',`${walletChooserHtml(choices,chosen,db.transactions.length)}<section class="card"><div class="head"><div><h2>${chosen?`Transactions of ${esc(chosen.name)}`:'Transaction register'}</h2><div class="small">Add, review, categorize, and manually reconcile records against your records.</div></div><div class="row"><button class="btn" onclick="add()">+ Add</button></div></div>
   <nav class="transaction-tabs" aria-label="Transaction sections">${tabs.map(([tab,label])=>`<button type="button" class="${transactionTab===tab?'active':''}" onclick="setTransactionTab('${tab}')">${esc(label)} <span>${countFor(tab)}</span></button>`).join('')}</nav>
   <div class="filter-grid"><label>Search<input id="transactionSearch" placeholder="Asset, type, date"></label><label>Wallet address<input id="transactionWalletAddress" placeholder="Paste full or partial address" autocomplete="off"></label><label>Asset<select id="transactionAsset"><option value="">All assets</option>${assetOptions.map(asset=>`<option value="${esc(asset)}">${esc(asset)}</option>`).join('')}</select></label><label>Type<select id="transactionType"><option value="">All types</option>${typeOptions.map(type=>`<option value="${esc(type)}">${esc(type)}</option>`).join('')}</select></label><label>Category<select id="transactionCategoryFilter"><option value="">All categories</option>${categoryOptions.map(category=>`<option value="${esc(category)}">${esc(category)}</option>`).join('')}</select></label><label>Review status<select id="transactionStatus"><option value="">All statuses</option><option>Needs review</option><option>Reviewed</option></select></label><label>Reconciliation<select id="transactionReconciliation"><option value="">All</option><option value="yes">Reconciled</option><option value="no">Not reconciled</option></select></label><label>From date<input id="transactionFrom" type="date"></label><label>To date<input id="transactionTo" type="date"></label></div>
-  <p id="transactionSummary" class="small" aria-live="polite"></p><div class="transaction-bulk-toolbar" role="group" aria-label="Bulk reconciliation"><label class="transaction-select-all"><input id="selectAllTransactions" type="checkbox">Select all shown</label><span id="transactionSelectionCount" class="small" aria-live="polite">0 selected</span><span class="transaction-selection-scope small">Selection applies to the current tab and filters.</span><button id="clearTransactionSelection" class="btn alt" type="button" disabled>Clear selection</button><button id="reconcileSelectedTransactions" class="btn" type="button" disabled>Reconcile selected</button><span id="transactionBulkStatus" class="small transaction-selection-status" aria-live="polite"></span></div><div id="table">${table(sorted,true,transactionIndexByReference)}</div></section>`);
+  <p id="transactionSummary" class="small" aria-live="polite"></p><div class="transaction-bulk-toolbar" role="group" aria-label="Bulk reconciliation"><label class="transaction-select-all"><input id="selectAllTransactions" type="checkbox">Select all shown</label><span id="transactionSelectionCount" class="small" aria-live="polite">0 selected</span><span class="transaction-selection-scope small">Selection applies to the current tab and filters.</span><button id="clearTransactionSelection" class="btn alt" type="button" disabled>Clear selection</button><button id="reconcileSelectedTransactions" class="btn" type="button" disabled>Reconcile selected</button><span id="transactionBulkStatus" class="small transaction-selection-status" aria-live="polite"></span></div><div id="table"></div></section>`);
   const updateSelectionControls=()=>{
     const count=selectedTransactionIndices.size;
     const selectAll=document.getElementById('selectAllTransactions');
@@ -669,7 +748,7 @@ function transactions(){
     visibleTransactions=results;
     document.getElementById('table').innerHTML=table(results,true,transactionIndexByReference);
     document.querySelectorAll('.transaction-select').forEach(input=>{input.checked=selectedTransactionIndices.has(Number(input.dataset.transactionIndex))});
-    document.getElementById('transactionSummary').textContent=`Showing ${results.length} of ${filteredByTab().length} transactions in this section.`;
+    document.getElementById('transactionSummary').textContent=`Showing ${results.length} of ${filteredByTab().length} transactions in this section${chosen?` for ${chosen.name}`:''}.`;
     updateSelectionControls();
   };
   document.getElementById('table').addEventListener('change',event=>{
@@ -2410,7 +2489,8 @@ function removeWalletProfile(id){
   dialog.showModal();
 }
 function wallets(){
-  const walletTransactions=db.transactions.filter(isWalletActivity),walletGroups=walletSourceGroups(walletTransactions);
+  const allWalletTransactions=db.transactions.filter(isWalletActivity),walletGroups=walletSourceGroups(allWalletTransactions);
+  const choices=walletChoices().filter(choice=>choice.kind!=='none'),chosen=chosenWallet(choices),walletTransactions=transactionsOfWallet(allWalletTransactions,chosen);
   const assets=[...new Set(walletTransactions.map(tx=>String(tx.asset||'').trim().toUpperCase()).filter(Boolean))].sort();
   const types=[...new Set(walletTransactions.map(tx=>String(tx.type||'').trim()).filter(Boolean))].sort();
   const categories=[...new Set(walletTransactions.map(transactionCategory))].sort();
@@ -2426,15 +2506,16 @@ function wallets(){
     return `<tr><td><b>${esc(wallet.name)}</b><small class="wallet-profile-meta">${esc(wallet.token)} · ${esc(network?.name||wallet.network)}</small></td><td class="wallet-profile-address">${esc(wallet.address)}</td><td id="wallet-software-${id}">${quantity(software.qty)} ${esc(wallet.token)}${software.count?'':' · no matching activity'}</td><td><span id="wallet-api-${id}">${esc(apiValue)}</span><small class="wallet-balance-detail" id="wallet-api-checked-${id}">${snapshot?`Checked ${new Date(snapshot.checkedAt).toLocaleString()}`:'Not checked yet'}</small><small class="wallet-balance-detail" id="wallet-api-status-${id}" aria-live="polite"></small></td><td><div class="table-actions"><button class="btn alt" type="button" onclick="refreshWalletSoftwareBalance(${id})">Check software</button><button class="btn alt" type="button" onclick="checkWalletApiBalance(${id})">Check API</button><button class="btn warn" type="button" onclick="removeWalletProfile(${id})">Delete wallet</button></div></td></tr>`;
   }).join(''):'<tr><td colspan="5" class="empty-state">No saved wallet profiles yet. Add one to compare recorded and live balances.</td></tr>';
   const evmWalletOptions=evmNetworks.map(network=>`<option value="${esc(network.id)}">${esc(network.name)} (${esc(network.nativeAsset)})</option>`).join('');
-  shell('Wallets',`<div class="grid stats"><section class="card metric-card"><span class="metric-label">Connected sources</span><strong class="metric">${walletGroups.length}</strong><span class="metric-note">Wallets and exchanges</span></section><section class="card metric-card"><span class="metric-label">Imported activity records</span><strong class="metric">${walletTransactions.length}</strong><span class="metric-note">EVM records include internal and ERC-20 events</span></section></div>
+  shell('Wallets',`<div class="grid stats"><section class="card metric-card"><span class="metric-label">Connected sources</span><strong class="metric">${walletGroups.length}</strong><span class="metric-note">Wallets and exchanges</span></section><section class="card metric-card"><span class="metric-label">Imported activity records</span><strong class="metric">${allWalletTransactions.length}</strong><span class="metric-note">EVM records include internal and ERC-20 events</span></section></div>
+  ${walletChooserHtml(choices,chosen,allWalletTransactions.length)}
   <section class="card section"><div class="section-heading"><div><span class="section-eyebrow">WALLET BALANCE CHECK</span><h2>Wallet profiles</h2><p class="small">Compare the software balance from imported activity with a read-only live balance from the selected public network.</p></div></div>
   <form id="walletProfileForm"><div class="formgrid"><div class="field"><label for="profileWalletName">Wallet name</label><input id="profileWalletName" name="name" required maxlength="80" placeholder="e.g. Treasury wallet"></div><div class="field"><label for="profileToken">Token name / ticker (optional)</label><input id="profileToken" name="token" maxlength="40" placeholder="Leave blank to use the network coin"></div><div class="field"><label for="profileNetwork">Network</label><select id="profileNetwork" name="network">${evmWalletOptions}<option value="bitcoin">Bitcoin (BTC)</option><option value="solana">Solana (SOL)</option></select></div><div class="field"><label for="profileAddress">Public wallet address</label><input id="profileAddress" name="address" required autocomplete="off" placeholder="Public address only"></div><div class="field"><label for="profileTokenAddress">Token contract / mint (optional)</label><input id="profileTokenAddress" name="tokenAddress" autocomplete="off" placeholder="Only needed to check a specific token balance"></div><div class="field"><label for="profileDecimals">Token decimals (EVM tokens)</label><input id="profileDecimals" name="decimals" type="number" min="0" max="255" step="1" value="18"></div></div><button class="btn" type="submit">Add wallet</button></form>
   <div class="tablewrap section"><table><thead><tr><th>WALLET / TOKEN</th><th>PUBLIC ADDRESS</th><th>SOFTWARE BALANCE</th><th>API BALANCE</th><th>ACTIONS</th></tr></thead><tbody>${walletProfileRows}</tbody></table></div>
   <div class="notice">Software balance reflects only matching transactions saved in this browser; it can be incomplete if history was not imported. EVM checks use Etherscan and ask for an API key each time; Bitcoin and Solana use public APIs. Keys are not saved. Use public addresses only—never enter a seed phrase or private key.</div></section>
   <section class="card"><div class="section-heading"><div><span class="section-eyebrow">CONNECTED SOURCES</span><h2>Wallet and exchange registry</h2></div></div><div class="tablewrap"><table><thead><tr><th>NETWORK / ACCOUNT</th><th>TYPE</th><th>STATUS</th></tr></thead><tbody>${walletRows}</tbody></table></div></section>
-  <section class="card section"><div class="head"><div><span class="section-eyebrow">WALLET ACTIVITY</span><h2>Imported wallet transactions</h2><div class="small">Filter wallet and exchange activity.</div></div></div>
+  <section class="card section" id="walletActivity"><div class="head"><div><span class="section-eyebrow">WALLET ACTIVITY</span><h2>${chosen?`Transactions of ${esc(chosen.name)}`:'Imported wallet transactions'}</h2><div class="small">${chosen?esc(chosen.detail):'Filter wallet and exchange activity.'}</div></div>${chosen?'<button class="btn alt" type="button" onclick="chooseWalletView(null)">Show all wallets</button>':''}</div>
   <div class="filter-grid"><label>Search<input id="walletSearch" placeholder="Asset, date, hash"></label><label>Asset<select id="walletAsset"><option value="">All assets</option>${assets.map(asset=>`<option value="${esc(asset)}">${esc(asset)}</option>`).join('')}</select></label><label>Type<select id="walletType"><option value="">All types</option>${types.map(type=>`<option value="${esc(type)}">${esc(type)}</option>`).join('')}</select></label><label>Category<select id="walletCategory"><option value="">All categories</option>${categories.map(category=>`<option value="${esc(category)}">${esc(category)}</option>`).join('')}</select></label><label>Source<select id="walletSource"><option value="">All sources</option>${sources.map(source=>`<option value="${esc(source)}">${esc(source.replace(/^(etherscan-|mempool-|solana-|exchange-)/,'').replace(/-/g,' '))}</option>`).join('')}</select></label><label>Review status<select id="walletStatus"><option value="">All statuses</option><option>Needs review</option><option>Reviewed</option></select></label><label>Reconciliation<select id="walletReconciliation"><option value="">All</option><option value="yes">Reconciled</option><option value="no">Not reconciled</option></select></label><label>From date<input id="walletFrom" type="date"></label><label>To date<input id="walletTo" type="date"></label></div>
-  <p id="walletActivitySummary" class="small" aria-live="polite"></p><div id="walletActivityTable">${table([...walletTransactions].sort((a,b)=>String(b.date).localeCompare(String(a.date))))}</div></section>`);
+  <p id="walletActivitySummary" class="small" aria-live="polite"></p><div id="walletActivityTable"></div></section>`);
   document.getElementById('walletProfileForm').onsubmit=e=>{
     e.preventDefault();
     const form=new FormData(e.currentTarget),network=String(form.get('network')||'');
@@ -2482,7 +2563,7 @@ function wallets(){
         (!to||String(tx.date||'')<=to);
     }).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
     document.getElementById('walletActivityTable').innerHTML=table(filtered);
-    document.getElementById('walletActivitySummary').textContent=`Showing ${filtered.length} of ${walletTransactions.length} imported wallet and exchange transactions.`;
+    document.getElementById('walletActivitySummary').textContent=`Showing ${filtered.length} of ${walletTransactions.length} ${chosen?`transactions of ${chosen.name}`:'imported wallet and exchange transactions'}.`;
   };
   ['walletSearch','walletAsset','walletType','walletCategory','walletSource','walletStatus','walletReconciliation','walletFrom','walletTo'].forEach(id=>{
     document.getElementById(id).addEventListener('input',updateWalletActivity);
