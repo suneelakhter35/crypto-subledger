@@ -665,15 +665,17 @@ function transactionsOfWallet(rows,choice){
   const keyOf=walletKeyFinder();
   return rows.filter(tx=>keyOf(tx)===choice.key);
 }
-function walletChooserHtml(choices,chosen,total){
-  const count=(kind,word)=>{const n=choices.filter(choice=>choice.kind===kind).length;return n||kind==='wallet'?`${n} ${word}${n===1?'':'s'}`:''};
-  const card=(index,name,detail,number,active,title='')=>`<button type="button" class="wallet-choice${active?' active':''}" aria-pressed="${active}" data-wallet-index="${index}" title="${esc(title)}" onclick="chooseWalletView(this)"><b>${esc(name)}</b><small>${esc(detail)}</small><span>${number.toLocaleString('en-US')} transaction${number===1?'':'s'}</span></button>`;
-  return `<section class="card wallet-chooser" aria-label="Choose a wallet"><div class="head"><div><h2>Choose a wallet</h2><div class="small">You have <b>${[count('wallet','blockchain wallet'),count('imported','imported wallet')].filter(Boolean).join(' and ')}</b> in your subledger. Click one to see only its transactions.</div></div></div>
-  <div class="wallet-choices">${card(-1,'All wallets','Every transaction',total,!chosen)}${choices.map((choice,index)=>card(index,choice.name,choice.detail,choice.count,choice===chosen,choice.title)).join('')}</div></section>`;
+// The slim wallet row at the top of Wallets, Transactions and Wallet Sync: a dropdown, one line of facts, buttons.
+function walletBarHtml({choices,selected='',all='',onchange,meta='',title='',actions='',note=()=>''}){
+  // The address is only spelled out when two wallets would otherwise read the same.
+  const short=choice=>`${choice.name} · ${choice.detail.split(' · ')[0]}`,labels=choices.map(short);
+  const text=choice=>labels.filter(label=>label===short(choice)).length>1?`${choice.name} · ${choice.detail}`:short(choice);
+  const option=choice=>`<option value="${esc(choice.key)}" ${choice.key===selected?'selected':''}>${esc(text(choice))} (${choice.count.toLocaleString('en-US')})${esc(note(choice))}</option>`;
+  const group=(kind,label)=>{const list=choices.filter(choice=>choice.kind===kind);return list.length?`<optgroup label="${label}">${list.map(option).join('')}</optgroup>`:''};
+  return `<section class="wallet-bar"><label for="walletPicker">Wallet</label><select id="walletPicker" class="sync-busy-disable" onchange="${onchange}">${all?`<option value="" ${selected?'':'selected'}>${esc(all)}</option>`:''}${group('wallet','Blockchain wallets')}${group('imported','Imported wallets')}${group('none','Other')}</select><div class="wallet-bar-meta" title="${esc(title)}">${meta}</div>${actions?`<div class="row">${actions}</div>`:''}</section>`;
 }
-function chooseWalletView(button){
-  const choice=button?walletChoices()[Number(button.dataset.walletIndex)]:null;
-  if(choice)sessionStorage.setItem(WALLET_VIEW_KEY,choice.key);else sessionStorage.removeItem(WALLET_VIEW_KEY);
+function chooseWalletView(key){
+  if(key)sessionStorage.setItem(WALLET_VIEW_KEY,key);else sessionStorage.removeItem(WALLET_VIEW_KEY);
   // Redraw for the new wallet, keeping the other filters as they were.
   const filters=[...document.querySelectorAll('.filter-grid input,.filter-grid select')].filter(el=>el.value).map(el=>[el.id,el.value]);
   render();
@@ -683,7 +685,7 @@ function chooseWalletView(button){
     if(el&&(el.tagName!=='SELECT'||[...el.options].some(option=>option.value===value))){el.value=value;last=el}
   }
   last?.dispatchEvent(new Event('input'));
-  document.querySelector('.wallet-choice.active')?.focus({preventScroll:true});
+  document.getElementById('walletPicker')?.focus({preventScroll:true});
 }
 function transactions(){
   const choices=walletChoices(),chosen=chosenWallet(choices),scoped=transactionsOfWallet(db.transactions,chosen);
@@ -714,7 +716,7 @@ function transactions(){
   const assetOptions=[...new Set(scoped.map(tx=>String(tx.asset||'').trim().toUpperCase()).filter(Boolean))].sort();
   const typeOptions=[...new Set(scoped.map(tx=>String(tx.type||'').trim()).filter(Boolean))].sort();
   const categoryOptions=[...new Set(scoped.map(transactionCategory))].sort();
-  shell('Transactions',`${walletChooserHtml(choices,chosen,db.transactions.length)}<section class="card"><div class="head"><div><h2>${chosen?`Transactions of ${esc(chosen.name)}`:'Transaction register'}</h2><div class="small">Add, review, categorize, and manually reconcile records against your records.</div></div><div class="row"><button class="btn" onclick="add()">+ Add</button></div></div><div id="flowBar" class="flow-summary"></div>
+  shell('Transactions',`${walletBarHtml({choices,selected:chosen?.key,all:`All wallets (${db.transactions.length.toLocaleString('en-US')})`,onchange:'chooseWalletView(this.value)',title:chosen?.title,meta:chosen?`${plural(chosen.count,'transaction')}`:`${plural(choices.filter(choice=>choice.kind!=='none').length,'wallet')} · ${plural(db.transactions.length,'transaction')}`,actions:chosen&&chosen.kind!=='none'?`<a class="btn alt" href="wallets.html#wallet=${encodeURIComponent(chosen.key)}">Open wallet</a>`:''})}<section class="card"><div class="head"><div><h2>${chosen?`Transactions of ${esc(chosen.name)}`:'Transaction register'}</h2><div class="small">Add, review, categorize, and manually reconcile records against your records.</div></div><div class="row"><button class="btn" onclick="add()">+ Add</button></div></div><div id="flowBar" class="flow-summary"></div>
   <nav class="transaction-tabs" aria-label="Transaction sections">${tabs.map(([tab,label])=>`<button type="button" class="${transactionTab===tab?'active':''}" onclick="setTransactionTab('${tab}')">${esc(label)} <span data-tab-count="${tab}">${countFor(tab)}</span></button>`).join('')}</nav>
   <div class="filter-grid"><label>Search<input id="transactionSearch" placeholder="Asset, type, date"></label><label>Wallet address<input id="transactionWalletAddress" placeholder="Paste full or partial address" autocomplete="off"></label><label>Asset<select id="transactionAsset"><option value="">All assets</option>${assetOptions.map(asset=>`<option value="${esc(asset)}">${esc(asset)}</option>`).join('')}</select></label><label>Type<select id="transactionType"><option value="">All types</option>${typeOptions.map(type=>`<option value="${esc(type)}">${esc(type)}</option>`).join('')}</select></label><label>Category<select id="transactionCategoryFilter"><option value="">All categories</option>${categoryOptions.map(category=>`<option value="${esc(category)}">${esc(category)}</option>`).join('')}</select></label><label>Review status<select id="transactionStatus"><option value="">All statuses</option><option>Needs review</option><option>Reviewed</option></select></label><label>Reconciliation<select id="transactionReconciliation"><option value="">All</option><option value="yes">Reconciled</option><option value="no">Not reconciled</option></select></label><label>From date<input id="transactionFrom" type="date"></label><label>To date<input id="transactionTo" type="date"></label></div>
   <p id="transactionSummary" class="small" aria-live="polite"></p><div class="transaction-bulk-toolbar" role="group" aria-label="Label or reconcile in bulk"><label class="transaction-select-all"><input id="selectAllTransactions" type="checkbox">Select all shown</label><span id="transactionSelectionCount" class="small" aria-live="polite">0 selected</span><span class="transaction-selection-scope small">Selection applies to the current tab and filters.</span><select id="transactionBulkLabel" aria-label="Label for the selected transactions">${bulkLabelOptions()}</select><button id="labelSelectedTransactions" class="btn" type="button" disabled>Apply label</button><button id="clearTransactionSelection" class="btn alt" type="button" disabled>Clear selection</button><button id="reconcileSelectedTransactions" class="btn" type="button" disabled>Reconcile selected</button><span id="transactionBulkStatus" class="small transaction-selection-status" aria-live="polite"></span></div><div id="table"></div></section>`);
@@ -1521,22 +1523,26 @@ function walletSync(){
   const sync=syncState.selected?syncRecord(syncState.selected):null;
   const networkOptions=WalletSync.NETWORKS.map(network=>`<option value="${network.chainId}" ${sync&&Number(sync.chainId)===network.chainId?'selected':''}>${esc(network.name)}</option>`).join('');
   const keyNote=syncState.key?`<span class="small">Key held in memory for this page. <button type="button" class="link" onclick="forgetSyncKey()">Forget key</button></span>`:`<span class="small">Not saved. Kept in memory only while this page is open.</span>`;
-  const walletRows=db.walletSyncs.map(item=>{
-    const network=syncNetwork(item);
-    const records=db.transactions.filter(tx=>WalletSync.belongsToWallet(tx,item.address,network)).length;
-    const flaggedHere=new Set(fakeCandidatesFor(item).map(token=>token.contract));
-    const checked=item.onchain?WalletSync.compareBalances(WalletSync.softwareBalances(db.transactions,item.address,item.chainId),storedBalances(item)).filter(row=>!flaggedHere.has(row.key)):[];
-    const diffCount=checked.filter(row=>row.status==='difference').length;
-    const state=!item.onchain?statusBadge('Not checked','unavailable'):diffCount?statusBadge(`${diffCount} difference${diffCount===1?'':'s'}`,'warning'):statusBadge('Balanced','complete');
-    return `<tr class="${item.id===syncState.selected?'selected-row':''}"><td><a href="${network.explorer}/address/${esc(item.address)}" target="_blank" rel="noopener" class="sync-address-link" title="${esc(item.address)}">${esc(item.address.slice(0,8))}…${esc(item.address.slice(-6))}</a><small class="sync-meta">${esc(network.name)}</small></td><td>${records}</td><td>${item.lastSyncedAt?new Date(item.lastSyncedAt).toLocaleString():item.csvImportedAt?`CSV import, ${new Date(item.csvImportedAt).toLocaleString()}`:'—'}</td><td>${state}</td><td><div class="table-actions">${item.id===syncState.selected?'<span class="tag">Selected</span>':`<button type="button" class="btn alt" onclick="selectSyncedWallet('${item.id}')">Select</button>`}<button type="button" class="btn alt sync-busy-disable" onclick="resyncWallet('${item.id}')">Re-sync</button><a class="btn alt" href="wallets.html#wallet=${encodeURIComponent(walletKeyCase(`${network.id}:${item.address}`))}">Open</a><button type="button" class="link" onclick="forgetSyncedWallet('${item.id}')">Remove</button></div></td></tr>`;
-  }).join('');
+  const syncKeyOf=item=>walletKeyCase(`${syncNetwork(item).id}:${item.address}`),known=new Map(walletChoices().map(choice=>[choice.key,choice]));
+  const differences=item=>{
+    if(!item.onchain)return null;
+    const flagged=new Set(fakeCandidatesFor(item).map(token=>token.contract));
+    return WalletSync.compareBalances(WalletSync.softwareBalances(db.transactions,item.address,item.chainId),storedBalances(item)).filter(row=>!flagged.has(row.key)&&row.status==='difference').length;
+  };
+  const stateText=count=>count===null?'Not checked':count?plural(count,'difference'):'Balanced';
+  let syncBar='';
+  if(sync){
+    const synced=db.walletSyncs.filter(syncNetwork),choices=synced.map(item=>({kind:'wallet',name:shortAddress(item.address),detail:syncNetwork(item).name,count:0,...known.get(syncKeyOf(item)),key:item.id,sync:item})),count=differences(sync);
+    syncBar=walletBarHtml({choices,selected:sync.id,onchange:'selectSyncedWallet(this.value)',title:`${sync.address}${sync.lastSyncedAt?` · last synced ${new Date(sync.lastSyncedAt).toLocaleString()}`:''}`,note:choice=>` · ${stateText(differences(choice.sync))}`,
+      meta:`<a href="${syncNetwork(sync).explorer}/address/${esc(sync.address)}" target="_blank" rel="noopener">${esc(shortAddress(sync.address))}</a> · Last synced: ${sync.lastSyncedAt?new Date(sync.lastSyncedAt).toLocaleDateString():sync.csvImportedAt?`CSV import, ${new Date(sync.csvImportedAt).toLocaleDateString()}`:'never'} ${statusBadge(stateText(count),count===null?'unavailable':count?'warning':'complete')}`,
+      actions:`<button type="button" class="btn sync-busy-disable" onclick="resyncWallet('${sync.id}')">Re-sync</button><a class="btn alt" href="wallets.html#wallet=${encodeURIComponent(syncKeyOf(sync))}">Open wallet</a><button type="button" class="btn alt sync-busy-disable" onclick="forgetSyncedWallet('${sync.id}')">Remove</button>`});
+  }
   const dataset=sync?.datasetCounts?WalletSync.DATASETS.filter(item=>item.action in sync.datasetCounts).map(item=>`<li class="done"><span>${esc(item.label)}</span><b>${sync.datasetCounts[item.action]}</b></li>`).join(''):'';
   const walletSteps=sync?syncStepsHtml(sync):'';
-  shell('Wallet Sync',`<section class="card sync-hero">${syncStepHead(1,'Sync a wallet','Paste a wallet address, or the whole Etherscan address link, and press Sync. The full history is read from the block explorer.')}
+  shell('Wallet Sync',`${syncBar}<section class="card sync-hero">${syncStepHead(1,'Sync a wallet','Paste a wallet address, or the whole Etherscan address link, and press Sync. The full history is read from the block explorer.')}
   <div class="sync-form"><div class="field sync-address"><label for="syncAddress">Wallet address or Etherscan link</label><input id="syncAddress" placeholder="0x… or https://etherscan.io/address/0x…" autocomplete="off" spellcheck="false" value="${sync?esc(sync.address):''}"></div><div class="field"><label for="syncNetwork">Network</label><select id="syncNetwork">${networkOptions}</select></div><div class="field"><label for="syncKey">Etherscan API key</label><input id="syncKey" type="password" autocomplete="off" placeholder="${syncState.key?'Key held for this page':'Paste your API key'}">${keyNote}</div><button type="button" class="btn sync-busy-disable" onclick="startWalletSync()">Sync wallet</button></div>
   <p id="syncMessage" class="sync-message" aria-live="polite"></p><ul id="syncProgress" class="sync-progress">${dataset}</ul>
   <details class="sync-detail"><summary>What is pulled from the explorer</summary><p class="small">Normal transactions with gas fees, method and nonce; internal (contract) transfers; ERC-20 token transfers with contract, name and exact decimals; ERC-721 and ERC-1155 NFTs with token IDs; and, on Ethereum, staking withdrawals and mined blocks. Failed transactions are booked as gas only. Zero-value spam transfers are ignored. History beyond Etherscan's 10,000-row limit is read in windows, and nothing is saved until every page has loaded. Use a public address only; never enter a seed phrase or private key.</p></details></section>
-  ${db.walletSyncs.length?`<section class="card section"><div class="section-heading"><div><span class="section-eyebrow">SYNCED WALLETS</span><h2>Your wallets</h2></div></div><div class="tablewrap"><table><thead><tr><th>WALLET</th><th>RECORDS</th><th>LAST SYNCED</th><th>BALANCE</th><th></th></tr></thead><tbody>${walletRows}</tbody></table></div></section>`:''}
   ${walletSteps}
   <details class="card section sync-other"><summary><b>Bitcoin and Solana</b> <small>Basic sync from public APIs (balance check is on the Wallets page)</small></summary><div class="import-network-grid">
     <section class="import-network"><h3>Bitcoin</h3><p class="small">Reads up to 1,000 transactions from mempool.space.</p><div class="field"><label for="bitcoinAddress">Public Bitcoin address</label><input id="bitcoinAddress" placeholder="bc1... or legacy address" autocomplete="off"></div><button class="btn" onclick="syncBitcoinAddress()">Sync Bitcoin</button><span id="bitcoinSyncStatus" class="small" aria-live="polite"></span></section>
