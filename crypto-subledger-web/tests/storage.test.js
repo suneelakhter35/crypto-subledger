@@ -55,6 +55,15 @@ test('data of an older version is moved, with a safety copy', async () => {
   assert.equal(page.table.has(`${KEY}:old`), false);
 });
 
+test('data saved by an old page after the move never replaces the safety copy', async () => {
+  const page = browser({ local: { [KEY]: 'original' } });
+  await createStore(page).load();
+  page.localStorage.setItem(KEY, 'nearly empty');
+  assert.equal(await createStore(page).load(), 'original');
+  assert.equal(page.table.get(`${KEY}:old`), 'original');
+  assert.equal(page.table.get(`${KEY}:late`), 'nearly empty');
+});
+
 test('a full localStorage can still be moved', async () => {
   const old = 'x'.repeat(1000), page = browser({ local: { [KEY]: old }, limit: 1000 + KEY.length });
   assert.equal(await createStore(page).load(), old);

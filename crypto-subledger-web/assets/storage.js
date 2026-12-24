@@ -8,8 +8,8 @@
   'use strict';
 
   const { indexedDB, localStorage } = browser;
-  // OLD holds the data as it was in localStorage, as a safety copy. COUNT goes up with every save.
-  const KEY = 'cryptoSubLedger_v2', OLD = `${KEY}:old`, COUNT = `${KEY}:count`, MARK = 'cryptoSubLedger_store', TABLE = 'workspace';
+  // OLD holds the data as it was in localStorage, as a safety copy. LATE holds what an old page saved after the move. COUNT goes up with every save.
+  const KEY = 'cryptoSubLedger_v2', OLD = `${KEY}:old`, LATE = `${KEY}:late`, COUNT = `${KEY}:count`, MARK = 'cryptoSubLedger_store', TABLE = 'workspace';
   let inDatabase = false, connection = null, count = 0, saved = null, waiting = null, running = null;
 
   function open() {
@@ -80,11 +80,11 @@
     }
     if (older !== null) {
       // Without the mark an earlier move did not finish, so localStorage has the newest data.
-      const move = !moved || stored === undefined;
+      const move = !moved || stored === undefined, copy = move ? OLD : LATE;
       try {
-        await change(store => { store.put(older, OLD); });
+        await change(store => { store.put(older, copy); });
         if (move) await put(older);
-        if (await read(OLD) !== older || (move && await read(KEY) !== older)) throw Error('The copy is different.');
+        if (await read(copy) !== older || (move && await read(KEY) !== older)) throw Error('The copy is different.');
       } catch (error) {
         if (!move) throw error;
         saved = older;
@@ -125,6 +125,6 @@
     idle: () => running ? running.catch(() => {}) : Promise.resolve(),
     large: () => inDatabase,
     // Used by Reset, so that deleted data does not live on in the safety copy.
-    async forgetOld() { if (inDatabase && connection) await change(store => { store.delete(OLD); }); }
+    async forgetOld() { if (inDatabase && connection) await change(store => { store.delete(OLD); store.delete(LATE); }); }
   };
 });

@@ -2361,10 +2361,21 @@ function render(){
   ({transactions,accounts,reports,journal,tax,settings,wallets,pricing,assets,categories,'import-export':importExport,sync:walletSync}[page]||dashboard)();
   if(page==='index'&&location.hash){document.getElementById(location.hash.slice(1))?.scrollIntoView()}
 }
+// Chrome may show a stored copy of a page from before an update, which would look for the data in the old place.
+// So the first page of a new version fetches all pages again, before any data is moved.
+const APP_VERSION=new URL(document.currentScript.src).searchParams.get('v')||'';
+async function refreshStoredPages(){
+  if(localStorage.getItem('subledger-version')===APP_VERSION)return;
+  try{
+    const answers=await Promise.all(nav.map(([,,href])=>fetch(href,{cache:'reload'})));
+    if(answers.every(answer=>answer.ok))localStorage.setItem('subledger-version',APP_VERSION);
+  }catch{/* tried again on the next page */}
+}
 async function startApp(){
   const app=document.getElementById('app');
   app.innerHTML='<p class="app-loading" role="status">Opening your workspace…</p>';
   let stored;
+  await refreshStoredPages();
   try{stored=await WorkspaceStore.load();db=readWorkspace(stored)}
   catch(error){app.innerHTML=`<p class="app-loading" role="alert">${esc(error.message)}</p>`;return}
   // Asks the browser not to clear the data when the disk runs low. It decides on its own.
