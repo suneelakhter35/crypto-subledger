@@ -88,11 +88,13 @@ The workpaper estimates short- and long-term results from the transaction histor
 SECURITY
 - Only enter public wallet addresses and API keys for the named data providers.
 - Never enter a wallet seed phrase, private key or exchange password.
-- Etherscan API keys are not written to this app's localStorage. They are cleared from their form after use, but remain visible to the browser while the page is open; use this local prototype only on a trusted PC. Binance market pricing uses public endpoints and needs no API key.
+- Etherscan API keys are never saved by this app. They are cleared from their form after use, but remain visible to the browser while the page is open; use this local prototype only on a trusted PC. Binance market pricing uses public endpoints and needs no API key.
 - Do not publish your API key or commit it to GitHub.
 
 DATA / ACCOUNTING LIMITATIONS
-- Imported transactions are stored in this browser's localStorage.
+- The workspace is stored in this browser's database (IndexedDB), on this computer only. It holds far more than the 5 MB of the earlier versions; a wallet with 18,000 records needs about 23 MB. Data of an earlier version is moved automatically the first time a page opens. Clearing the browser's site data deletes it, so download a backup regularly.
+- Only one tab can save at a time: a tab with older data asks you to reload instead of overwriting newer changes.
+- Transactions are shown 200 at a time. Totals, filters, "Select all found" and exports always use all of them. Other long lists show their first 200 rows.
 - Imports are deduplicated by transaction/source identifiers where available.
 - Imported transaction values may be missing or denominated in a quote currency other than the reporting currency. Binance pricing runs automatically for missing prices after import/sync; review every imported and fetched value before financial or tax use.
 - EVM sync imports native, internal, ERC-20, NFT, staking-withdrawal and mined-block activity; NFTs are recorded but not valued or balance-checked. Bitcoin sync summarizes address-level net movements. Solana sync checks recent native and SPL balance changes; token symbols, swaps, NFTs, DeFi activity, bridge matching, and full semantic decoding are not implemented.

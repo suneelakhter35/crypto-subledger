@@ -31,7 +31,7 @@ function lastWalletSync(wallet){
 function markWalletSynced(key){const wallet=db.wallets.find(item=>walletProfileKey(item)===walletKeyCase(key));if(wallet)wallet.lastSyncedAt=new Date().toISOString()}
 function openWallet(key){
   const hash=`#wallet=${encodeURIComponent(key)}`;
-  if(page!=='wallets'){location.href=`wallets.html${hash}`;return}
+  if(page!=='wallets'){WorkspaceStore.idle().then(()=>{location.href=`wallets.html${hash}`});return}
   if(location.hash===hash)render();else location.hash=hash;
 }
 function openedWalletKey(){
@@ -200,9 +200,9 @@ function walletDetail(choice){
   const field=name=>document.getElementById(name),selection=labelSelection('walletActivityTable'),update=()=>{
     const words=field('walletSearch').value.trim().toLowerCase(),asset=field('walletAsset').value,type=field('walletType').value,from=field('walletFrom').value,to=field('walletTo').value;
     const rows=all.filter(tx=>(!field('walletUnlabelled').checked||TxFlows.needsLabel(tx))&&(!words||[tx.asset,tx.type,tx.date,tx.txHash,tx.from,tx.to,tx.notes].join(' ').toLowerCase().includes(words))&&(!asset||WalletSync.assetId(tx)===asset)&&(!type||tx.type===type)&&(!from||String(tx.date||'')>=from)&&(!to||String(tx.date||'')<=to)).sort((a,b)=>String(b.time||b.date).localeCompare(String(a.time||a.date)));
-    replaceTable(field('walletActivityTable'),table(rows,true));selection.show(rows);
+    pagedTable(field('walletActivityTable'),rows,{key:JSON.stringify([choice.key,field('walletUnlabelled').checked,words,asset,type,from,to]),onDraw:()=>selection.show(rows)});
     showFlowBar({name:choice.name,rows:all,from,to,asset,sync,refresh:update});
-    field('walletActivitySummary').textContent=`Showing ${rows.length.toLocaleString('en-US')} of ${plural(all.length,'transaction')}.`;
+    field('walletActivitySummary').textContent=`Found ${rows.length.toLocaleString('en-US')} of ${plural(all.length,'transaction')}.`;
   };
   selection.onChange(update);
   ['walletSearch','walletAsset','walletType','walletFrom','walletTo','walletUnlabelled'].forEach(name=>field(name).addEventListener('input',update));
@@ -368,7 +368,7 @@ async function importExplorerFiles(){
   if(!fetched.records.length){setImport({error:'No movements of this wallet were found in these files.'});return}
   if(!target.wallet||target.wallet.unsaved)db.wallets.push({id:nextWalletId(),name:name||target.wallet.name,description:'',token:network.nativeAsset,network:network.id,address,tokenAddress:'',decimals:18});
   let booked;
-  try{booked=bookWalletHistory(address,network.chainId,fetched,{csvImportedAt:new Date().toISOString()})}catch(error){setImport({error:esc(error.message)});return}
+  try{booked=await bookWalletHistory(address,network.chainId,fetched,{csvImportedAt:new Date().toISOString()})}catch(error){setImport({error:esc(error.message)});return}
   const {added,already,imported,sync}=booked,stats=fetched.stats,key=walletKeyCase(`${network.id}:${address}`),left=fileImport.files.length-usable.length;
   const title=walletChoices().find(choice=>choice.key===key)?.name||'';
   setImport({key,done:`Imported into <b>${esc(title)}</b>: <b>${added} new</b>, ${already} already there.${stats.failed?` ${plural(stats.failed,'failed transaction')} booked as gas fee only.`:''}${stats.zeroValue?` ${plural(stats.zeroValue,'zero-value transfer')} left out: these are address-poisoning attempts.`:''}${left?` ${plural(left,'file')} left out: import ${left===1?'it':'them'} separately.`:''}`});
@@ -407,22 +407,19 @@ function importStepColumns(){
 async function importMappedFile(){
   const choice=importChoice(),wallet=walletOfChoice(choice),result=importPreview();
   if(!wallet||!result.records?.length)return;
-  const savedBefore=localStorage.getItem(KEY),account=wallet.accountId;
+  const account=wallet.accountId;
   const existing=db.transactions.filter(tx=>tx.accountId===account),{fresh,already}=FileImport.newRecords(result.records,existing,account);
   const start=db.transactions.length;
-  let stamp=Date.now()*1000;const used=new Set(db.transactions.map(tx=>Number(tx.id)));
   for(const record of fresh){
-    while(used.has(stamp))stamp++;
-    db.transactions.push({...record,id:stamp++,category:defaultCategory(record.type),source:`file-${fileImport.template}`,wallet:choice.name,accountId:account,status:'Needs review',reconciled:false});
+    db.transactions.push({...record,id:newRecordId(),category:defaultCategory(record.type),source:`file-${fileImport.template}`,wallet:choice.name,accountId:account,status:'Needs review',reconciled:false});
   }
   const imported=db.transactions.slice(start);
   postPendingTransactions(imported);
   let saved=wallet;
   if(wallet.unsaved){const {unsaved,...rest}=wallet;saved={...rest,id:nextWalletId(),description:'',token:rest.token||result.records[0].asset,network:'',address:'',tokenAddress:'',decimals:18};db.wallets.push(saved)}
   saved.lastImportedAt=new Date().toISOString();
-  try{save()}catch(error){
-    db=JSON.parse(savedBefore);
-    setImport({error:'This browser has no room left for these transactions (about 5 MB for the whole workspace). Nothing was imported.'});return;
+  try{await saveOrUndo()}catch(error){
+    setImport({error:`These transactions could not be saved, so nothing was imported. ${storageLimitText(error)}`});return;
   }
   setImport({done:`Imported into <b>${esc(choice.name)}</b>: <b>${fresh.length} new</b>, ${already} already there.${result.skipped.length?` ${plural(result.skipped.length,'row')} left out.`:''}`});
   render();

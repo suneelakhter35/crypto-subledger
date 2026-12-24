@@ -1,16 +1,16 @@
 
-const KEY='cryptoSubLedger_v2';
 const seed={transactions:[],
 accounts:[['1000','Cash and fiat','Asset'],['1100','Crypto assets','Asset'],['1200','Exchange receivable','Asset'],['2000','Exchange payable','Liability'],['3000','Owner equity','Equity'],['4000','Realized gains','Income'],['5000','Trading fees','Expense']],
 settings:{org:'My Crypto Business',currency:'USD',method:'FIFO',country:'US'}};
-let db=JSON.parse(localStorage.getItem(KEY)||'null')||JSON.parse(JSON.stringify(seed));
-if(!Array.isArray(db.journalEntries))db.journalEntries=[];
-if(!Array.isArray(db.wallets))db.wallets=[];
-for(const name of ['walletSyncs','hiddenTokens','trustedTokens'])if(!Array.isArray(db[name]))db[name]=[];
-if(!db.settings.country||db.settings.country==='Not configured'){
-db.settings.country='US';
-localStorage.setItem(KEY,JSON.stringify(db));
+// A workspace from its saved text; a new one when nothing was saved.
+function readWorkspace(json){
+  const workspace=JSON.parse(json||'null')||JSON.parse(JSON.stringify(seed));
+  for(const name of ['journalEntries','wallets','walletSyncs','hiddenTokens','trustedTokens'])if(!Array.isArray(workspace[name]))workspace[name]=[];
+  if(!workspace.settings.country||workspace.settings.country==='Not configured')workspace.settings.country='US';
+  return workspace;
 }
+// Filled from the saved data by startApp() at the end of this file.
+let db=readWorkspace(null);
 const file=location.pathname.split('/').pop()||'index.html',page=file.replace('.html','');
 let transactionTab='all';
 const nav=[
@@ -72,7 +72,18 @@ function accountName(code){
   return account?String(account[1]):`Account ${code}`;
 }
 function activeJournalEntry(transactionId){
-  return db.journalEntries.find(entry=>Number(entry.transactionId)===Number(transactionId)&&entry.status==='Posted'&&!entry.reverses);
+  return journalOf(transactionId).find(entry=>entry.status==='Posted'&&!entry.reverses);
+}
+// The journal entries of one transaction. Entries are only ever added, so the index is extended, not rebuilt.
+const journalIndex={list:null,count:0,entries:new Map()};
+function journalOf(transactionId){
+  const index=journalIndex,list=db.journalEntries;
+  if(index.list!==list||index.count>list.length)Object.assign(index,{list,count:0,entries:new Map()});
+  for(;index.count<list.length;index.count++){
+    const entry=list[index.count],id=Number(entry.transactionId);
+    if(index.entries.has(id))index.entries.get(id).push(entry);else index.entries.set(id,[entry]);
+  }
+  return index.entries.get(Number(transactionId))||[];
 }
 function journalStatus(tx){
   if(tx.accountingStatus)return tx.accountingStatus;
@@ -88,7 +99,7 @@ function saveJournalEntry(tx,lines,memo,isReversal=false,reverses=''){
     tx.accountingStatus='Pending: journal did not balance';
     return null;
   }
-  const id=`J-${Date.now()}-${Math.floor(Math.random()*10000)}`;
+  const id=`J-${newRecordId()}`;
   const entry={id,transactionId:tx.id,date:tx.date,currency:db.settings.currency,memo,status:'Posted',createdAt:new Date().toISOString(),lines,isReversal,reverses};
   db.journalEntries.push(entry);
   tx.journalEntryId=id;
@@ -96,7 +107,7 @@ function saveJournalEntry(tx,lines,memo,isReversal=false,reverses=''){
   return entry;
 }
 function reverseJournalEntries(tx,reason){
-  const active=db.journalEntries.filter(entry=>Number(entry.transactionId)===Number(tx.id)&&entry.status==='Posted'&&!entry.reverses);
+  const active=journalOf(tx.id).filter(entry=>entry.status==='Posted'&&!entry.reverses);
   for(const entry of active){
     entry.status='Reversed';entry.reversedAt=new Date().toISOString();entry.reversalReason=reason;
     const lines=entry.lines.map(line=>journalLine(line.accountCode,line.credit,line.debit,line.asset,line.quantity));
@@ -121,7 +132,8 @@ function postTransaction(tx,taxResults=null){
     lines=[journalLine('1100',gross+valuedFee,0,tx.asset,Number(tx.qty)||0),journalLine('1000',0,gross+valuedFee)];
   }else if(tx.type==='Sell'){
     const tax=taxResults||calculateTaxResults(db.transactions,db.settings.method,{cashFeesOnly:true});
-    const sale=tax.sales.find(item=>Number(item.tx.id)===Number(tx.id));
+    tax.byId||=new Map(tax.sales.map(item=>[Number(item.tx.id),item]));
+    const sale=tax.byId.get(Number(tx.id));
     if(!sale||!sale.complete){tx.accountingStatus=sale?.unknownQty>1e-10?'Pending: cost basis incomplete':'Pending: sale needs price or fee review';return false}
     if(sale.fee===null){tx.accountingStatus='Pending: fee needs valuation';return false}
     const saleGross=moneyRound(sale.grossProceeds),saleFee=moneyRound(sale.fee),basis=moneyRound(sale.costBasis);
@@ -145,7 +157,8 @@ function postTransaction(tx,taxResults=null){
 }
 function postPendingTransactions(transactions){
   refreshFakes();
-  for(const tx of transactions)postTransaction(tx);
+  const tax=transactions.some(tx=>tx.type==='Sell')?calculateTaxResults(db.transactions,db.settings.method,{cashFeesOnly:true}):null;
+  for(const tx of transactions)postTransaction(tx,tax);
 }
 function rebuildPostedSales(){
   for(const tx of db.transactions.filter(item=>item.type==='Sell'&&activeJournalEntry(item.id))){
@@ -366,7 +379,31 @@ function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
 }
 // Works out again which tokens are left out of the totals. Runs before anything is shown, posted or saved.
 function refreshFakes(){TxFlows.setFakes(WalletSync.likelyFakeRecords(db.transactions,db.trustedTokens||[]))}
-function save(){refreshFakes();localStorage.setItem(KEY,JSON.stringify(db))}
+function save(){
+  refreshFakes();
+  WorkspaceStore.save(JSON.stringify(db)).then(()=>document.getElementById('saveError')?.remove(),showSaveError);
+}
+// For imports: waits until everything is saved, or puts the workspace back as it was and reports the error.
+async function saveOrUndo(){
+  refreshFakes();
+  try{await WorkspaceStore.save(JSON.stringify(db))}
+  catch(error){db=readWorkspace(WorkspaceStore.lastSaved());refreshFakes();throw error}
+}
+function showSaveError(error){
+  document.getElementById('saveError')?.remove();
+  document.body.insertAdjacentHTML('afterbegin',`<div id="saveError" class="save-error" role="alert"><b>Your last change was not saved.</b> ${esc(error?.message||error)}${error?.otherTab?'':' Free some disk space, or download a backup from Import / Export before closing this page.'}</div>`);
+}
+const storageLimitText=error=>error?.otherTab?error.message:WorkspaceStore.large()?'The browser could not store it; the disk may be full.':'This browser only offers about 5 MB of storage here, for example in a private window.';
+// Leaving a page waits for a running save.
+document.addEventListener('click',event=>{
+  const link=event.target.closest?.('a[href]');
+  if(!link||!WorkspaceStore.busy()||link.target==='_blank'||link.origin!==location.origin||event.ctrlKey||event.metaKey||event.shiftKey||event.button)return;
+  event.preventDefault();WorkspaceStore.idle().then(()=>{location.href=link.href});
+});
+// The Back button can bring back a page as it was, with old data.
+window.addEventListener('pageshow',event=>{if(event.persisted)location.reload()});
+window.addEventListener('beforeunload',event=>{if(WorkspaceStore.busy())event.preventDefault()});
+
 function setTheme(theme,persist=false){document.documentElement.dataset.theme=theme;if(persist)localStorage.setItem('subledger-theme',theme);const button=document.querySelector('#themeToggle');if(button){button.setAttribute('aria-label',`Switch to ${theme==='dark'?'light':'dark'} mode`);button.setAttribute('aria-pressed',String(theme==='dark'))}}
 function toggleTheme(){setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark',true)}
 function shell(title,content){
@@ -375,6 +412,24 @@ function shell(title,content){
   const theme=document.documentElement.dataset.theme==='dark'?'dark':'light';
   const themeButton=`<button type="button" class="theme-toggle" id="themeToggle" aria-label="Switch to ${theme==='dark'?'light':'dark'} mode" aria-pressed="${theme==='dark'}" onclick="toggleTheme()"><span class="theme-toggle-track" aria-hidden="true"><svg class="theme-icon sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"></path></svg><svg class="theme-icon moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20.2 15.4A8.5 8.5 0 0 1 8.6 3.8 8.5 8.5 0 1 0 20.2 15.4Z"></path></svg><span class="theme-toggle-thumb"></span></span></button>`;
   document.querySelector('#app').innerHTML=`<div class="shell"><aside class="side"><div class="brand">◈ Apna <span>SubLedger</span></div><nav class="nav" aria-label="Main navigation"><small>WORKSPACE</small>${nav.map(n=>`<a class="${page===n[0]?'active':''}" ${page===n[0]?'aria-current="page"':''} href="${n[2]}">${n[1]}</a>`).join('')}</nav><p class="small side-foot">Private local workspace<br>Data stays in this browser</p></aside><main><header class="top"><div class="top-title"><div class="kicker">${isOverview?'PORTFOLIO OVERVIEW':'CRYPTO ACCOUNTING WORKSPACE'}</div><h1>${title}</h1><div class="muted">${esc(db.settings.org)}${isOverview?'':` · ${db.settings.currency}`}</div></div><div class="top-actions">${themeButton}${isOverview?'<span class="sync-status"><span aria-hidden="true">●</span> Private · Local</span>':'<span class="pill">● Local workspace</span>'}</div></header>${content}<div class="foot">Prototype only · Data stays in this browser · Back up regularly.</div></main></div>`;
+}
+// Long lists show their first rows only: a page with thousands of rows stops responding.
+const LIST_LIMIT=200;
+function listRows(rows,rowHtml,columns){
+  return rows.slice(0,LIST_LIMIT).map(rowHtml).join('')+(rows.length>LIST_LIMIT?`<tr><td colspan="${columns}" class="small">Showing the first ${LIST_LIMIT} of ${rows.length.toLocaleString('en-US')}.</td></tr>`:'');
+}
+// A transaction table in pages. A changed filter (key) starts again at the first page.
+const pageStates={};
+function pagedTable(element,rows,{key='',indices=null,onDraw=()=>{}}={}){
+  const pages=Math.max(1,Math.ceil(rows.length/LIST_LIMIT)),state=pageStates[element.id]?.key===key?pageStates[element.id]:{key,page:0};
+  pageStates[element.id]=state;state.page=Math.min(state.page,pages-1);
+  const start=state.page*LIST_LIMIT,button=(label,page,off)=>`<button type="button" class="btn alt" data-page="${page}" ${off?'disabled':''}>${label}</button>`;
+  replaceTable(element,table(rows.slice(start,start+LIST_LIMIT),true,indices)+(pages>1?`<nav class="table-pages" aria-label="Pages">${button('First',0,!state.page)}${button('Previous',state.page-1,!state.page)}<span class="small" aria-live="polite">Rows ${(start+1).toLocaleString('en-US')} to ${Math.min(start+LIST_LIMIT,rows.length).toLocaleString('en-US')} of ${rows.length.toLocaleString('en-US')}</span>${button('Next',state.page+1,state.page===pages-1)}${button('Last',pages-1,state.page===pages-1)}</nav>`:''));
+  element.querySelectorAll('[data-page]').forEach(item=>{item.onclick=()=>{
+    state.page=Number(item.dataset.page);pagedTable(element,rows,{key,indices,onDraw});
+    const wrap=element.querySelector('.tablewrap');if(wrap)wrap.scrollTop=0;element.scrollIntoView({block:'nearest'});
+  }});
+  onDraw();
 }
 function table(rows,selectable=false,transactionIndices=null){
   const indices=selectable?(transactionIndices||new Map(db.transactions.map((tx,index)=>[tx,index]))):null;
@@ -404,7 +459,7 @@ function add(wallet=null){
   document.getElementById('txform').onsubmit=e=>{
     e.preventDefault();
     const form=new FormData(e.currentTarget),type=form.get('type');
-    const tx={id:Date.now(),date:form.get('date'),asset:String(form.get('asset')).trim().toUpperCase(),type,category:defaultCategory(type),qty:Number(form.get('qty')),price:Number(form.get('price')),priceCurrency:db.settings.currency,fee:Number(form.get('fee'))||0,feeCurrency:db.settings.currency,from:String(form.get('from')||'').trim(),to:String(form.get('to')||'').trim(),wallet:String(form.get('wallet')||'').trim(),status:'Needs review',reconciled:false};
+    const tx={id:newRecordId(),date:form.get('date'),asset:String(form.get('asset')).trim().toUpperCase(),type,category:defaultCategory(type),qty:Number(form.get('qty')),price:Number(form.get('price')),priceCurrency:db.settings.currency,fee:Number(form.get('fee'))||0,feeCurrency:db.settings.currency,from:String(form.get('from')||'').trim(),to:String(form.get('to')||'').trim(),wallet:String(form.get('wallet')||'').trim(),status:'Needs review',reconciled:false};
     if(wallet)tx.accountId=wallet.accountId;
     db.transactions.push(tx);postTransaction(tx);save();dialog.close();render();
   };
@@ -723,7 +778,7 @@ function transactions(){
   shell('Transactions',`${walletBarHtml({choices,selected:chosen?.key,all:`All wallets (${db.transactions.length.toLocaleString('en-US')})`,onchange:'chooseWalletView(this.value)',title:chosen?.title,meta:chosen?`${plural(chosen.count,'transaction')}`:`${plural(choices.filter(choice=>choice.kind!=='none').length,'wallet')} · ${plural(db.transactions.length,'transaction')}`,actions:chosen&&chosen.kind!=='none'?`<a class="btn alt" href="wallets.html#wallet=${encodeURIComponent(chosen.key)}">Open wallet</a>`:''})}<section class="card"><div class="head"><div><h2>${chosen?`Transactions of ${esc(chosen.name)}`:'Transaction register'}</h2><div class="small">Add, review, categorize, and manually reconcile records against your records.</div></div><div class="row"><button class="btn" onclick="add()">+ Add</button></div></div><div id="flowBar" class="flow-summary"></div>
   <nav class="transaction-tabs" aria-label="Transaction sections">${tabs.map(([tab,label])=>`<button type="button" class="${transactionTab===tab?'active':''}" onclick="setTransactionTab('${tab}')">${esc(label)} <span data-tab-count="${tab}">${countFor(tab)}</span></button>`).join('')}</nav>
   <div class="filter-grid"><label>Search<input id="transactionSearch" placeholder="Asset, type, date"></label><label>Wallet address<input id="transactionWalletAddress" placeholder="Paste full or partial address" autocomplete="off"></label><label>Asset<select id="transactionAsset"><option value="">All assets</option>${assetOptions.map(([id,label])=>`<option value="${esc(id)}">${esc(label)}</option>`).join('')}</select></label><label>Type<select id="transactionType"><option value="">All types</option>${typeOptions.map(type=>`<option value="${esc(type)}">${esc(type)}</option>`).join('')}</select></label><label>Category<select id="transactionCategoryFilter"><option value="">All categories</option>${categoryOptions.map(category=>`<option value="${esc(category)}">${esc(category)}</option>`).join('')}</select></label><label>Review status<select id="transactionStatus"><option value="">All statuses</option><option>Needs review</option><option>Reviewed</option></select></label><label>Reconciliation<select id="transactionReconciliation"><option value="">All</option><option value="yes">Reconciled</option><option value="no">Not reconciled</option></select></label><label>From date<input id="transactionFrom" type="date"></label><label>To date<input id="transactionTo" type="date"></label></div>
-  <p id="transactionSummary" class="small" aria-live="polite"></p><div class="transaction-bulk-toolbar" role="group" aria-label="Label or reconcile in bulk"><label class="transaction-select-all"><input id="selectAllTransactions" type="checkbox">Select all shown</label><span id="transactionSelectionCount" class="small" aria-live="polite">0 selected</span><span class="transaction-selection-scope small">Selection applies to the current tab and filters.</span><select id="transactionBulkLabel" aria-label="Label for the selected transactions">${bulkLabelOptions()}</select><button id="labelSelectedTransactions" class="btn" type="button" disabled>Apply label</button><button id="clearTransactionSelection" class="btn alt" type="button" disabled>Clear selection</button><button id="reconcileSelectedTransactions" class="btn" type="button" disabled>Reconcile selected</button><span id="transactionBulkStatus" class="small transaction-selection-status" aria-live="polite"></span></div><div id="table"></div></section>`);
+  <p id="transactionSummary" class="small" aria-live="polite"></p><div class="transaction-bulk-toolbar" role="group" aria-label="Label or reconcile in bulk"><label class="transaction-select-all"><input id="selectAllTransactions" type="checkbox">Select all found</label><span id="transactionSelectionCount" class="small" aria-live="polite">0 selected</span><span class="transaction-selection-scope small">Selection applies to the current tab and filters.</span><select id="transactionBulkLabel" aria-label="Label for the selected transactions">${bulkLabelOptions()}</select><button id="labelSelectedTransactions" class="btn" type="button" disabled>Apply label</button><button id="clearTransactionSelection" class="btn alt" type="button" disabled>Clear selection</button><button id="reconcileSelectedTransactions" class="btn" type="button" disabled>Reconcile selected</button><span id="transactionBulkStatus" class="small transaction-selection-status" aria-live="polite"></span></div><div id="table"></div></section>`);
   const updateSelectionControls=()=>{
     const count=selectedTransactionIndices.size;
     const selectAll=document.getElementById('selectAllTransactions');
@@ -765,11 +820,11 @@ function transactions(){
     const visibleIndices=new Set(results.map(tx=>transactionIndexByReference.get(tx)));
     for(const index of selectedTransactionIndices)if(!visibleIndices.has(index))selectedTransactionIndices.delete(index);
     visibleTransactions=results;
-    replaceTable(document.getElementById('table'),table(results,true,transactionIndexByReference));
+    pagedTable(document.getElementById('table'),results,{key:JSON.stringify([transactionTab,chosen?.key,query,walletAddress,asset,type,category,status,reconciliation,from,to]),indices:transactionIndexByReference,
+      onDraw:()=>document.querySelectorAll('.transaction-select').forEach(input=>{input.checked=selectedTransactionIndices.has(Number(input.dataset.transactionIndex))})});
     showFlowBar({name:chosen?chosen.name:'All wallets',rows:scoped,from,to,asset,sync:walletSyncOf(walletOfChoice(chosen)),refresh:updateTable});
     document.querySelectorAll('[data-tab-count]').forEach(element=>{element.textContent=countFor(element.dataset.tabCount)});
-    document.querySelectorAll('.transaction-select').forEach(input=>{input.checked=selectedTransactionIndices.has(Number(input.dataset.transactionIndex))});
-    document.getElementById('transactionSummary').textContent=`Showing ${results.length} of ${filteredByTab().length} transactions in this section${chosen?` for ${chosen.name}`:''}.`;
+    document.getElementById('transactionSummary').textContent=`Found ${results.length.toLocaleString('en-US')} of ${filteredByTab().length.toLocaleString('en-US')} transactions in this section${chosen?` for ${chosen.name}`:''}.`;
     updateSelectionControls();
   };
   document.getElementById('table').addEventListener('change',event=>{
@@ -833,10 +888,27 @@ function importFingerprint(tx){
   // Hashless CSV rows must not all collapse into one duplicate.
   return `${source}:nohash:${tx.date||''}:${asset}:${tx.type||''}:${tx.qty??''}:${tx.from||''}:${tx.to||''}:${tx.notes||''}`;
 }
-function addImported(tx){
+// Record numbers only ever go up, so two records never share one.
+let lastRecordId=0;
+function newRecordId(){lastRecordId=Math.max(lastRecordId+1,Date.now()*1000);return lastRecordId}
+// Older versions picked numbers at random, which could repeat in one import. The first record keeps its number.
+function repairRecordIds(){
+  const used=new Set(),journal=new Map(db.journalEntries.map(entry=>[entry.id,entry]));let repaired=0;
+  for(const tx of db.transactions)lastRecordId=Math.max(lastRecordId,Number(tx.id)||0);
+  for(const tx of db.transactions){
+    const id=Number(tx.id);
+    if(id&&!used.has(id)){used.add(id);continue}
+    tx.id=newRecordId();used.add(tx.id);repaired++;
+    const entry=journal.get(tx.journalEntryId);
+    if(entry){entry.transactionId=tx.id;const original=journal.get(entry.reverses);if(original)original.transactionId=tx.id}
+  }
+  return repaired;
+}
+// known: the source keys already booked, when the caller has them.
+function addImported(tx,known=null){
   const key=tx.sourceKey||importFingerprint(tx);
-  if(db.transactions.some(t=>String(t.sourceKey||'')===key))return false;
-  db.transactions.push({...tx,category:tx.category||defaultCategory(tx.type),reconciled:false,id:Date.now()+Math.floor(Math.random()*100000),sourceKey:key,status:'Needs review'});
+  if(known?known.has(key):db.transactions.some(t=>String(t.sourceKey||'')===key))return false;
+  db.transactions.push({...tx,category:tx.category||defaultCategory(tx.type),reconciled:false,id:newRecordId(),sourceKey:key,status:'Needs review'});
   return true;
 }
 function priceQuote(currency){
@@ -1090,9 +1162,8 @@ async function fetchMissingPrices(){
 // Book normalized on-chain records for one wallet. A record is skipped when it is already in the books under
 // the same key, or when the same movement was booked from another source (block-explorer CSV versus API sync,
 // which number token events differently). Saves everything or nothing.
-function bookWalletHistory(address,chainId,fetched,extra={}){
+async function bookWalletHistory(address,chainId,fetched,extra={}){
   const network=WalletSync.networkByChain(chainId);
-  const savedBefore=localStorage.getItem(KEY);
   const accountId=`${network.id}:${String(address).toLowerCase()}`;
   const keys=new Set(db.transactions.map(tx=>String(tx.sourceKey||'')));
   const movements=new Map();
@@ -1101,7 +1172,7 @@ function bookWalletHistory(address,chainId,fetched,extra={}){
   const fresh=[];let already=0;
   for(const record of fetched.records){if(keys.has(record.sourceKey)){take(WalletSync.movementKey(record));already++}else fresh.push(record)}
   const start=db.transactions.length;let added=0;
-  for(const record of fresh){if(take(WalletSync.movementKey(record))){already++;continue}if(addImported(record)){added++;keys.add(record.sourceKey)}else already++}
+  for(const record of fresh){if(take(WalletSync.movementKey(record))){already++;continue}if(addImported(record,keys)){added++;keys.add(record.sourceKey)}else already++}
   const imported=db.transactions.slice(start);
   postPendingTransactions(imported);
   const id=syncId(chainId,address);
@@ -1112,12 +1183,7 @@ function bookWalletHistory(address,chainId,fetched,extra={}){
     const walletId=Math.max(0,...db.wallets.map(wallet=>Number(wallet.id)||0))+1;
     db.wallets.push({id:walletId,name:`${network.name} ${address.slice(0,6)}…${address.slice(-4)}`,token:network.nativeAsset,network:network.id,address,tokenAddress:'',decimals:18});
   }
-  try{save()}catch(error){
-    // Browser storage (about 5 MB) is full: undo completely instead of leaving a partial import.
-    db=JSON.parse(savedBefore||'null')||JSON.parse(JSON.stringify(seed));
-    for(const name of ['journalEntries','wallets','walletSyncs','hiddenTokens','trustedTokens'])if(!Array.isArray(db[name]))db[name]=[];
-    throw Error(`This wallet has ${fetched.records.length} records, more than this browser can store (about 5 MB for the whole workspace). Nothing was saved. Remove fake tokens or old data first, or use the server version of the subledger for large wallets.`);
-  }
+  try{await saveOrUndo()}catch(error){throw Error(`The ${fetched.records.length.toLocaleString('en-US')} records of this wallet could not be saved, so nothing was changed. ${storageLimitText(error)}`)}
   return {added,already,imported,sync,id};
 }
 const evmNetworks=WalletSync.NETWORKS;
@@ -1199,7 +1265,7 @@ async function runWalletSync(address,chainId){
   }
   // Everything was fetched before this point, so a failed request never leaves a partial sync.
   let booked;
-  try{booked=bookWalletHistory(address,chainId,fetched,{lastSyncedAt:new Date().toISOString(),lastBlock:fetched.lastBlock})}catch(error){
+  try{booked=await bookWalletHistory(address,chainId,fetched,{lastSyncedAt:new Date().toISOString(),lastBlock:fetched.lastBlock})}catch(error){
     syncState.busy=false;render();
     setSyncMessage(error.message,'error');
     return;
@@ -1491,17 +1557,18 @@ function syncStepFake(sync){
   const allRecords=candidates.flatMap(item=>item.records);
   const reconciledCount=allRecords.filter(tx=>tx.spam&&tx.reconciled).length;
   const txLink=hash=>hash?`<a href="${network.explorer}/tx/${esc(hash)}" target="_blank" rel="noopener">${esc(String(hash).slice(0,10))}…</a>`:'—';
-  const cards=candidates.map(item=>{
+  const cardLimit=syncState.fakeLimit||50;
+  const cards=candidates.slice(0,cardLimit).map(item=>{
     const spoofed=new Set(item.spoofedIds||[]);
     const done=item.records.filter(tx=>tx.spam&&tx.reconciled).length;
     const chain=onchain[item.contract];
     const softQty=software[item.contract]?software[item.contract].qty:0;
-    const txRows=[...item.records].sort((a,b)=>String(b.time||b.date).localeCompare(String(a.time||a.date))).map(tx=>{
+    const txRows=listRows([...item.records].sort((a,b)=>String(b.time||b.date).localeCompare(String(a.time||a.date))),tx=>{
       const out=String(tx.type).toLowerCase()==='withdrawal';
       const counterparty=out?tx.to:tx.from;
       const flag=spoofed.has(tx.id)?'<span class="tag pending">Spoofed: your wallet never signed this</span>':out?'<span class="tag">Sent</span>':'<span class="tag">Received, unsolicited</span>';
       return `<tr class="${tx.spam&&tx.reconciled?'reconciled-row':''}"><td><input type="checkbox" class="fake-tx-pick" data-contract="${esc(item.contract)}" value="${Number(tx.id)}" aria-label="Select transaction"></td><td>${esc(tx.date||'')}</td><td class="${out?'negative-amount':'positive-amount'}">${out?'−':'+'}${preciseQty(tx.qty)}</td><td><span class="sync-address-link" title="${esc(counterparty||'')}">${esc(shortAddress(counterparty))}</span></td><td>${txLink(tx.txHash)}</td><td>${flag}</td><td>${tx.spam&&tx.reconciled?statusBadge('Reconciled as fake','complete'):statusBadge('Not reconciled','unavailable')}</td></tr>`;
-    }).join('');
+    },7);
     return `<details class="fake-card ${done===item.records.length&&item.records.length?'all-done':''}"><summary><input type="checkbox" class="fake-pick" value="${esc(item.contract)}" ${item.verdict==='likely'?'checked':''} aria-label="Select token ${esc(item.symbol)}" onclick="event.stopPropagation()"><span class="fake-card-title"><b>${esc(item.symbol||'?')}</b> <span class="small">${esc(item.name)}</span> ${item.verdict==='likely'?statusBadge('Likely fake','warning'):statusBadge('Review','unavailable')} ${item.excluded||item.records.every(tx=>tx.spam)?'<span class="tag">Left out of totals</span>':'<span class="tag pending">Still counted</span>'}<small class="sync-meta"><a href="${network.explorer}/token/${esc(item.contract)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${esc(shortAddress(item.contract))}</a> · ${item.reasons.map(esc).join(' · ')}</small></span><span class="fake-card-stats"><span><small>SOFTWARE</small><b>${preciseQty(softQty)}</b></span><span><small>API</small><b>${chain&&Number.isFinite(chain.qty)?preciseQty(chain.qty):'—'}</b></span><span><small>RECONCILED</small><b>${done} / ${item.records.length}</b></span></span></summary>
       <div class="tablewrap"><table class="fake-tx-table"><thead><tr><th><input type="checkbox" aria-label="Select all ${esc(item.symbol)} transactions" onchange="toggleFakeTokenPicks('${esc(item.contract)}',this.checked)"></th><th>DATE</th><th>QUANTITY</th><th>COUNTERPARTY</th><th>TX</th><th>WHAT HAPPENED</th><th>RECONCILIATION</th></tr></thead><tbody>${txRows}</tbody></table></div>
       <div class="row cause-toolbar"><button type="button" class="btn alt" onclick="reconcileFakeToken('${sync.id}','${esc(item.contract)}')">Confirm all as fake and reconcile</button><button type="button" class="link" onclick="trustToken(${Number(sync.chainId)},'${esc(item.contract)}')">Not fake: move to real tokens</button></div></details>`;
@@ -1513,7 +1580,7 @@ function syncStepFake(sync){
   const poisonSection=poisoning.length?`<div class="split-block"><h3>Address-poisoning attempts <span class="tag pending">${poisoning.length}</span></h3><p class="small">Zero-value transfers of real tokens, made by scammers so a look-alike address appears in your history. Nothing moved and nothing is booked. <b>Never send to these addresses</b>; always take a recipient's address from your own saved contacts.</p><div class="tablewrap"><table><thead><tr><th></th><th>DATE</th><th>TOKEN</th><th>PLANTED LOOK-ALIKE ADDRESS</th><th>WHAT HAPPENED</th><th>TX</th><th>REVIEW</th></tr></thead><tbody>${poisonRows}</tbody></table></div><div class="row cause-toolbar"><button type="button" class="btn alt" onclick="markPoisoningReviewed('${sync.id}',true)">Mark selected reviewed</button><button type="button" class="link" onclick="markPoisoningReviewed('${sync.id}',false)">Reopen selected</button></div></div>`:(sync.stats?.zeroValue?`<div class="split-block"><h3>Address-poisoning attempts</h3><p class="small">${sync.stats.zeroValue} zero-value transfer${sync.stats.zeroValue===1?' was':'s were'} ignored in the last sync. Press <b>Re-sync</b> once to list them here.</p></div>`:'');
   const hiddenRows=hidden.map(item=>`<tr><td><b>${esc(item.symbol||'?')}</b><small class="sync-meta">${esc(item.name)}</small></td><td>${esc(shortAddress(item.contract))}</td><td>${(item.records||[]).length}</td><td>${new Date(item.hiddenAt).toLocaleDateString()}</td><td><button type="button" class="link" onclick="restoreHiddenToken(${Number(item.chainId)},'${esc(item.contract)}')">Restore</button></td></tr>`).join('');
   const summary=`<div class="split-summary"><span><b>${candidates.length}</b> fake token${candidates.length===1?'':'s'}</span><span><b>${allRecords.length}</b> fake transaction${allRecords.length===1?'':'s'}</span><span>${statusBadge(`${reconciledCount} of ${allRecords.length} reconciled`,reconciledCount===allRecords.length&&allRecords.length?'complete':'unavailable')}</span><span><b>${poisoning.length||sync.stats?.zeroValue||0}</b> poisoning attempt${(poisoning.length||sync.stats?.zeroValue||0)===1?'':'s'}</span></div>`;
-  const tokenSection=candidates.length?`<div class="split-block"><h3>Fake tokens and their transactions</h3><p class="small">Open a token to check each of its transactions. Tokens marked <b>Left out of totals</b> are already ignored everywhere; press <b>Not fake</b> if one is real. <b>Confirm as fake and reconcile</b> keeps the records in the register, tagged Fake, but leaves them out of holdings, pricing and tax. <b>Remove</b> deletes them from the books and hides the token from later syncs.</p><div class="row cause-toolbar"><button type="button" class="btn alt" onclick="checkWalletBalances('${sync.id}','','fake')">Check API balances of fake tokens</button><button type="button" class="btn alt" onclick="reconcileSelectedFake('${sync.id}',true)">Confirm selected transactions as fake</button><button type="button" class="link" onclick="reconcileSelectedFake('${sync.id}',false)">Reopen selected</button><button type="button" class="btn warn" onclick="removeFakeTokens('${sync.id}')">Remove selected tokens</button></div><p id="fakeBalanceStatus" class="small" aria-live="polite"></p>${cards}</div>`:`<p class="small">${statusBadge('No suspicious tokens','complete')} in this wallet.</p>`;
+  const tokenSection=candidates.length?`<div class="split-block"><h3>Fake tokens and their transactions</h3><p class="small">Open a token to check each of its transactions. Tokens marked <b>Left out of totals</b> are already ignored everywhere; press <b>Not fake</b> if one is real. <b>Confirm as fake and reconcile</b> keeps the records in the register, tagged Fake, but leaves them out of holdings, pricing and tax. <b>Remove</b> deletes them from the books and hides the token from later syncs.</p><div class="row cause-toolbar"><button type="button" class="btn alt" onclick="checkWalletBalances('${sync.id}','','fake')">Check API balances of fake tokens</button><button type="button" class="btn alt" onclick="reconcileSelectedFake('${sync.id}',true)">Confirm selected transactions as fake</button><button type="button" class="link" onclick="reconcileSelectedFake('${sync.id}',false)">Reopen selected</button><button type="button" class="btn warn" onclick="removeFakeTokens('${sync.id}')">Remove selected tokens</button></div><p id="fakeBalanceStatus" class="small" aria-live="polite"></p>${cards}${candidates.length>cardLimit?`<button type="button" class="btn alt" onclick="syncState.fakeLimit=${cardLimit+100};render()">Show more tokens (${(candidates.length-cardLimit).toLocaleString('en-US')} left)</button>`:''}</div>`:`<p class="small">${statusBadge('No suspicious tokens','complete')} in this wallet.</p>`;
   const hiddenSection=hidden.length?`<details class="cause-card"><summary><span><b>Removed tokens</b> <span class="tag">${hidden.length}</span></span><small>Hidden from syncs and balances. Restore one if it was real.</small></summary><div class="tablewrap"><table><thead><tr><th>TOKEN</th><th>CONTRACT</th><th>RECORDS</th><th>REMOVED</th><th></th></tr></thead><tbody>${hiddenRows}</tbody></table></div></details>`:'';
   return `${restoreBanner}${summary}${tokenSection}${poisonSection}${hiddenSection}`;
 }
@@ -1751,13 +1818,13 @@ function journal(){
     totalDebit+=debitBalance;totalCredit+=creditBalance;
     return `<tr><td>${esc(account.code)}</td><td>${esc(account.name)}</td><td>${esc(account.type)}</td><td>${moneyIn(debitBalance/100,db.settings.currency)}</td><td>${moneyIn(creditBalance/100,db.settings.currency)}</td></tr>`;
   }).join('');
-  const entryRows=entries.length?entries.map(entry=>{
+  const entryRows=entries.length?listRows(entries,entry=>{
     const debit=(entry.lines||[]).reduce((sum,line)=>sum+journalAmount(line.debit||0),0)/100;
     const credit=(entry.lines||[]).reduce((sum,line)=>sum+journalAmount(line.credit||0),0)/100;
     return `<tr><td>${esc(entry.date)}</td><td><b>${esc(entry.id)}</b></td><td>${esc(entry.transactionId)}</td><td>${esc(entry.memo)}</td><td><span class="tag ${entry.status==='Posted'?'':'pending'}">${esc(entry.status)}</span></td><td>${esc(entry.currency)}</td><td>${moneyIn(debit,entry.currency)}</td><td>${moneyIn(credit,entry.currency)}</td></tr>`;
-  }).join(''):'<tr><td colspan="8" class="empty-state">No journal entries have been posted yet.</td></tr>';
-  const pendingRows=pending.length?pending.map(tx=>`<tr><td>${esc(tx.date)}</td><td>${esc(tx.asset)}</td><td>${esc(tx.type)}</td><td>${money(tx.price>0?val(tx):0)}</td><td><span class="tag pending">${esc(journalStatus(tx))}</span></td><td><button class="btn alt" onclick="editTransaction(${Number(tx.id)})">Review</button></td></tr>`).join(''):'<tr><td colspan="6" class="empty-state">No transactions are waiting for journal posting.</td></tr>';
-  const lineDetails=entries.length?entries.map(entry=>`<details class="journal-detail"><summary>${esc(entry.id)} · ${esc(entry.date)} · ${esc(entry.memo)} (${esc(entry.status)})</summary><div class="tablewrap"><table><thead><tr><th>ACCOUNT</th><th>DETAIL</th><th>DEBIT</th><th>CREDIT</th></tr></thead><tbody>${(entry.lines||[]).map(line=>`<tr><td>${esc(line.accountCode)} · ${esc(line.accountName)}</td><td>${line.asset?`${quantity(line.quantity)} ${esc(line.asset)}`:''}</td><td>${moneyIn(line.debit,entry.currency)}</td><td>${moneyIn(line.credit,entry.currency)}</td></tr>`).join('')}</tbody></table></div></details>`).join(''):'<p class="small">Posted journal lines will appear here.</p>';
+  },8):'<tr><td colspan="8" class="empty-state">No journal entries have been posted yet.</td></tr>';
+  const pendingRows=pending.length?listRows(pending,tx=>`<tr><td>${esc(tx.date)}</td><td>${esc(tx.asset)}</td><td>${esc(tx.type)}</td><td>${money(tx.price>0?val(tx):0)}</td><td><span class="tag pending">${esc(journalStatus(tx))}</span></td><td><button class="btn alt" onclick="editTransaction(${Number(tx.id)})">Review</button></td></tr>`,6):'<tr><td colspan="6" class="empty-state">No transactions are waiting for journal posting.</td></tr>';
+  const lineDetails=entries.length?entries.slice(0,LIST_LIMIT).map(entry=>`<details class="journal-detail"><summary>${esc(entry.id)} · ${esc(entry.date)} · ${esc(entry.memo)} (${esc(entry.status)})</summary><div class="tablewrap"><table><thead><tr><th>ACCOUNT</th><th>DETAIL</th><th>DEBIT</th><th>CREDIT</th></tr></thead><tbody>${(entry.lines||[]).map(line=>`<tr><td>${esc(line.accountCode)} · ${esc(line.accountName)}</td><td>${line.asset?`${quantity(line.quantity)} ${esc(line.asset)}`:''}</td><td>${moneyIn(line.debit,entry.currency)}</td><td>${moneyIn(line.credit,entry.currency)}</td></tr>`).join('')}</tbody></table></div></details>`).join(''):'<p class="small">Posted journal lines will appear here.</p>';
   shell('General Ledger',`<div class="grid stats"><section class="card metric-card"><span class="metric-label">Posted entries</span><strong class="metric">${activeCount}</strong><span class="metric-note">Active journal entries</span></section><section class="card metric-card"><span class="metric-label">Pending transactions</span><strong class="metric">${pending.length}</strong><span class="metric-note">Need pricing, basis, or account mapping</span></section><section class="card metric-card"><span class="metric-label">Trial balance</span><strong class="metric">${totalDebit===totalCredit?'Balanced':'Out of balance'}</strong><span class="metric-note">Debits ${moneyIn(totalDebit/100,db.settings.currency)} · Credits ${moneyIn(totalCredit/100,db.settings.currency)}</span></section></div>
   <section class="card"><div class="head"><div><h2>Posting queue</h2><div class="small">Eligible imports post automatically. Retry after fixing price or transaction details.</div></div><button class="btn alt" onclick="retryJournalPosting()">Retry eligible transactions</button></div><div class="tablewrap"><table><thead><tr><th>DATE</th><th>ASSET</th><th>TYPE</th><th>VALUE</th><th>STATUS</th><th></th></tr></thead><tbody>${pendingRows}</tbody></table></div><div class="notice">Unpriced records, unsupported types, crypto-denominated fees without a valuation, and movements needing wallet/account mapping remain unposted. They are not forced into balancing suspense entries.</div></section>
   <section class="card section"><h2>Trial balance</h2><div class="tablewrap"><table><thead><tr><th>CODE</th><th>ACCOUNT</th><th>TYPE</th><th>DEBIT BALANCE</th><th>CREDIT BALANCE</th></tr></thead><tbody>${trialRows}</tbody><tfoot><tr><th colspan="3">Totals</th><th>${moneyIn(totalDebit/100,db.settings.currency)}</th><th>${moneyIn(totalCredit/100,db.settings.currency)}</th></tr></tfoot></table></div></section>
@@ -1867,7 +1934,7 @@ function reports(){
     const price=marketPriceFor(item.id);
     return `<tr><td><b>${esc(item.asset)}</b></td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${esc(item.sources.join(', ')||'Manual / imported')}</td><td>${item.activity}</td><td>${price?money(price.price):'—'}</td><td>${price?money(price.price*item.qty):'—'}</td></tr>`;
   }).join(''):'<tr><td colspan="6" class="empty-state">No inventory balances are available for this report period.</td></tr>';
-  const transactionRows=transactions.length?transactions.map(tx=>`<tr><td>${esc(tx.date)}</td><td><b>${esc(tx.asset)}</b></td><td>${esc(tx.type)}</td><td>${esc(transactionCategory(tx))}</td><td>${quantity(tx.qty)}</td><td>${money(val(tx))}</td><td><span class="tag ${tx.status==='Reviewed'?'':'pending'}">${esc(tx.status||'Needs review')}</span></td><td><span class="tag ${tx.reconciled?'':'pending'}">${tx.reconciled?'Reconciled':'Not reconciled'}</span></td></tr>`).join(''):'<tr><td colspan="8" class="empty-state">No transactions match this report period.</td></tr>';
+  const transactionRows=transactions.length?listRows(transactions,tx=>`<tr><td>${esc(tx.date)}</td><td><b>${esc(tx.asset)}</b></td><td>${esc(tx.type)}</td><td>${esc(transactionCategory(tx))}</td><td>${quantity(tx.qty)}</td><td>${money(val(tx))}</td><td><span class="tag ${tx.status==='Reviewed'?'':'pending'}">${esc(tx.status||'Needs review')}</span></td><td><span class="tag ${tx.reconciled?'':'pending'}">${tx.reconciled?'Reconciled':'Not reconciled'}</span></td></tr>`,8):'<tr><td colspan="8" class="empty-state">No transactions match this report period.</td></tr>';
   const trialRows=trial.rows.length?trial.rows.map(account=>`<tr><td>${esc(account.code)}</td><td>${esc(account.name)}</td><td>${esc(account.type)}</td><td>${money(account.debitBalance)}</td><td>${money(account.creditBalance)}</td></tr>`).join(''):'<tr><td colspan="5" class="empty-state">No posted journal balances are available.</td></tr>';
   shell('Accounting Reports',`
     <div class="grid stats">
@@ -1936,19 +2003,19 @@ function tax(){
   const basisNote=unknownBasisCount?`${unknownBasisCount} disposal${unknownBasisCount===1?'':'s'} with unknown basis`:'Matched from recorded acquisition lots';
   const gainLabel=!result.supported?'Method unsupported':!sales.length?'No disposals':completeCount?money(totalGain):'Incomplete';
   const gainNote=usProfile?`${money(shortGain)} short-term · ${money(longGain)} long-term`:!result.supported?'Select FIFO, LIFO or Average Cost':`${completeCount} of ${sales.length} disposals fully calculated`;
-  const legacyRows=sales.length?sales.map(sale=>{
+  const legacyRows=sales.length?listRows(sales,sale=>{
     const fee=sale.fee===null?statusBadge('Not available'):money(sale.fee);
     const basis=sale.unknownQty>1e-10?(sale.costBasis?`${money(sale.costBasis)} known · ${quantity(sale.unknownQty)} ${esc(sale.asset)} unknown`:`Unknown · ${quantity(sale.unknownQty)} ${esc(sale.asset)}`):money(sale.costBasis);
     const gain=sale.complete?money(sale.gain):'Incomplete';
     const status=sale.complete?'Calculated':sale.unknownQty>1e-10?'Missing cost basis':sale.grossProceeds===null?'Missing proceeds price':'Fee not valued';
     return `<tr><td>${esc(sale.tx.date)}</td><td><b>${esc(sale.asset)}</b></td><td>${quantity(sale.qty)} ${esc(sale.asset)}</td><td>${sale.grossProceeds===null?statusBadge('Not available'):money(sale.grossProceeds)}</td><td>${fee}</td><td>${sale.netProceeds===null?statusBadge('Not available'):money(sale.netProceeds)}</td><td>${basis}</td><td>${gain}</td><td><span class="tag ${sale.complete?'':'pending'}">${status}</span></td></tr>`;
-  }).join(''):'<tr><td colspan="9" class="empty-state">No Sell transactions recorded. Only explicit Sell records count as disposals; withdrawals are treated as possible transfers.</td></tr>';
-  const dispositionRows=dispositions.length?dispositions.map(item=>{
+  },9):'<tr><td colspan="9" class="empty-state">No Sell transactions recorded. Only explicit Sell records count as disposals; withdrawals are treated as possible transfers.</td></tr>';
+  const dispositionRows=dispositions.length?listRows(dispositions,item=>{
     const term=item.term===null?'Unclassified':item.term?'Long-term':'Short-term';
     const status=item.gain===null?'Needs price or basis review':'Estimate';
     return `<tr><td>${esc(item.match.date||'Unknown')}</td><td>${esc(item.sale.tx.date)}</td><td><b>${esc(item.sale.asset)}</b></td><td>${quantity(item.match.quantity)} ${esc(item.sale.asset)}</td><td>${term}</td><td>${item.proceeds===null?statusBadge('Not available'):money(item.proceeds)}</td><td>${item.match.basis===null?'Unknown':money(item.match.basis)}</td><td>${item.gain===null?'Incomplete':money(item.gain)}</td><td><span class="tag ${item.gain===null?'pending':''}">${status}</span></td></tr>`;
-  }).join(''):'<tr><td colspan="9" class="empty-state">No matched disposals for this tax year.</td></tr>';
-  const incomeRows=income.length?income.map(item=>`<tr><td>${esc(item.tx.date)}</td><td><b>${esc(item.tx.asset)}</b></td><td>${quantity(item.tx.qty)} ${esc(item.tx.asset)}</td><td>${item.amount===null?statusBadge('Not available'):money(item.amount)}</td><td><span class="tag ${item.amount===null?'pending':''}">${item.amount===null?'Needs valuation':'Review classification'}</span></td></tr>`).join(''):'<tr><td colspan="5" class="empty-state">No Reward transactions recorded for this tax year.</td></tr>';
+  },9):'<tr><td colspan="9" class="empty-state">No matched disposals for this tax year.</td></tr>';
+  const incomeRows=income.length?listRows(income,item=>`<tr><td>${esc(item.tx.date)}</td><td><b>${esc(item.tx.asset)}</b></td><td>${quantity(item.tx.qty)} ${esc(item.tx.asset)}</td><td>${item.amount===null?statusBadge('Not available'):money(item.amount)}</td><td><span class="tag ${item.amount===null?'pending':''}">${item.amount===null?'Needs valuation':'Review classification'}</span></td></tr>`,5):'<tr><td colspan="5" class="empty-state">No Reward transactions recorded for this tax year.</td></tr>';
   const feeUnknown=sales.filter(sale=>sale.fee===null).length;
   const unreviewed=sales.filter(sale=>sale.tx.status!=='Reviewed').length;
   const warningParts=[];
@@ -2040,14 +2107,12 @@ function showBackupValidation(validation){
   const dialog=document.getElementById('backupValidationDialog');
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   dialog.showModal();
-  if(validation.valid)document.getElementById('confirmBackupRestore').onclick=()=>{
-    const previous=db;
+  if(validation.valid)document.getElementById('confirmBackupRestore').onclick=async()=>{
     try{
-      db=validation.candidate;
-      save();
+      db=validation.candidate;repairRecordIds();
+      await saveOrUndo();
       dialog.close();dialog.remove();render();
     }catch(error){
-      db=previous;
       const message=document.createElement('p');message.className='integrity-error';message.textContent=`Restore was not saved: ${error.message}. The current workspace is still active.`;
       dialog.querySelector('.actions').before(message);
     }
@@ -2065,7 +2130,7 @@ function checkWorkspaceIntegrity(){
 function resetData(){
   if(!confirm(`Delete all ${db.transactions.length} transaction${db.transactions.length===1?'':'s'}, ${db.journalEntries.length} journal entr${db.journalEntries.length===1?'y':'ies'} and every wallet (${db.wallets.length} wallet profile${db.wallets.length===1?'':'s'}, ${db.walletSyncs.length} synced wallet${db.walletSyncs.length===1?'':'s'}, removed and trusted token lists)?\n\nSettings, the chart of accounts and price mappings are kept. This cannot be undone; download a backup from Import / Export first if you may need this data.`))return;
   Object.assign(db,{transactions:[],journalEntries:[],wallets:[],walletSyncs:[],hiddenTokens:[],trustedTokens:[]});
-  save();render();
+  save();WorkspaceStore.idle().then(()=>WorkspaceStore.forgetOld()).catch(showSaveError);render();
 }
 function walletProfileNetwork(wallet){
   return evmNetworks.find(item=>item.id===wallet.network)||({bitcoin:{name:'Bitcoin',nativeAsset:'BTC'},solana:{name:'Solana',nativeAsset:'SOL'}}[wallet.network]||null);
@@ -2249,7 +2314,7 @@ function pricing(){
   const missing=db.transactions.filter(tx=>!(Number(tx.price)>0));
   const priced=db.transactions.filter(tx=>Number(tx.price)>0);
   const holdings=dashboardHoldings();
-  const rows=missing.length?[...missing].sort((a,b)=>String(b.date).localeCompare(String(a.date))).map(tx=>`<tr><td>${esc(tx.date)}</td><td><b>${esc(tx.asset)}</b></td><td>${esc(tx.type)}</td><td>${quantity(tx.qty)} ${esc(tx.asset)}</td><td><span class="tag pending">Needs price</span></td><td><button class="btn alt" onclick="editTransaction(${Number(tx.id)})">Review</button></td></tr>`).join(''):'<tr><td colspan="6" class="empty-state">All transactions have recorded positive prices.</td></tr>';
+  const rows=missing.length?listRows([...missing].sort((a,b)=>String(b.date).localeCompare(String(a.date))),tx=>`<tr><td>${esc(tx.date)}</td><td><b>${esc(tx.asset)}</b></td><td>${esc(tx.type)}</td><td>${quantity(tx.qty)} ${esc(tx.asset)}</td><td><span class="tag pending">Needs price</span></td><td><button class="btn alt" onclick="editTransaction(${Number(tx.id)})">Review</button></td></tr>`,6):'<tr><td colspan="6" class="empty-state">All transactions have recorded positive prices.</td></tr>';
   const liveRows=holdings.length?holdings.map(item=>{
     const record=marketPriceFor(item.id),value=record?money(record.price*item.qty):'Not fetched';
     const updated=record?.lastUpdatedAt?new Date(record.lastUpdatedAt).toLocaleString():'—';
@@ -2296,5 +2361,16 @@ function render(){
   ({transactions,accounts,reports,journal,tax,settings,wallets,pricing,assets,categories,'import-export':importExport,sync:walletSync}[page]||dashboard)();
   if(page==='index'&&location.hash){document.getElementById(location.hash.slice(1))?.scrollIntoView()}
 }
-ensureAccountingSchema();
-render();
+async function startApp(){
+  const app=document.getElementById('app');
+  app.innerHTML='<p class="app-loading" role="status">Opening your workspace…</p>';
+  let stored;
+  try{stored=await WorkspaceStore.load();db=readWorkspace(stored)}
+  catch(error){app.innerHTML=`<p class="app-loading" role="alert">${esc(error.message)}</p>`;return}
+  // Asks the browser not to clear the data when the disk runs low. It decides on its own.
+  if(stored)navigator.storage?.persist?.().catch(()=>{});
+  if(repairRecordIds())save();
+  ensureAccountingSchema();
+  render();
+}
+startApp();
