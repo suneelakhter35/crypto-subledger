@@ -2103,3 +2103,13 @@ td .table-actions .btn { white-space: nowrap; }
 .table-pages { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
 .app-loading { padding: 40px; color: var(--muted); }
 .save-error { position: sticky; top: 0; z-index: 50; padding: 12px 16px; background: #7a1f2b; color: #fff; }
+.report-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 10px; margin-bottom: 14px; }
+.report-bar label { display: grid; gap: 4px; flex: 1 1 130px; min-width: 0; color: var(--muted); font-size: 12px; }
+.report-bar .report-pick { flex: 1.6 1 190px; }
+.report-bar select, .report-bar input { width: 100%; min-width: 0; height: 38px; font-size: 14px; }
+.report-facts { margin: 4px 0 10px; }
+.report-facts b span { display: inline; color: inherit; font-size: inherit; }
+.report-table .number { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.report-table td small { display: block; color: var(--muted); }
+.report-table tfoot th { color: var(--text); }
+@media print { .report-bar, .report-actions, .table-pages, .top-actions { display: none; } .tablewrap { max-height: none; overflow: visible; } .report-table { font-size: 10px; } }

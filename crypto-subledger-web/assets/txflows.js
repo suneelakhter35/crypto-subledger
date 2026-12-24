@@ -90,6 +90,42 @@
     return [...totals.values()].map(({ units, ...item }) => ({ ...item, exact: WalletSync.unitsText(units), qty: shown(WalletSync.unitsText(units)), sources: [...item.sources] }));
   }
 
+  // Oldest first. Within a day the clock decides, when every record of that day has a time; at the same moment
+  // incoming coins come before outgoing ones.
+  function chronological(transactions) {
+    const timed = new Map();
+    for (const tx of transactions) timed.set(tx.date, (timed.get(tx.date) ?? true) && Number.isFinite(Date.parse(tx.time)));
+    const rank = tx => ({ in: 0, '': 1, out: 2 })[sideOf(tx)];
+    return transactions.map((tx, index) => ({ tx, index })).sort((a, b) => {
+      const day = String(a.tx.date || '').localeCompare(String(b.tx.date || ''));
+      if (day || !timed.get(a.tx.date)) return day || a.index - b.index;
+      return Date.parse(a.tx.time) - Date.parse(b.tx.time) || rank(a.tx) - rank(b.tx) || a.index - b.index;
+    }).map(item => item.tx);
+  }
+
+  // A register like a bank statement: one line per movement, a coin fee on its own line, and the balance of
+  // that line's coin after it. Its last balances equal the closing balances of summarize().
+  function register(transactions, { from = '', to = '', asset = '' } = {}) {
+    const balances = new Map(), opening = new Map(), lines = [];
+    let skipped = 0;
+    const move = (id, change, tx, kind) => {
+      if (!id || !change || (asset && id !== asset)) return;
+      const balance = (balances.get(id) || 0n) + change;
+      balances.set(id, balance);
+      if (from && String(tx.date || '') < from) { opening.set(id, balance); return; }
+      lines.push({ tx, kind, id, asset: WalletSync.assetLabel(id), in: change > 0n ? WalletSync.unitsText(change) : '', out: change < 0n ? WalletSync.unitsText(-change) : '', balance: WalletSync.unitsText(balance) });
+    };
+    for (const tx of chronological(transactions)) {
+      if ((to && String(tx.date || '') > to) || !counts(tx)) continue;
+      const side = sideOf(tx), units = WalletSync.qtyUnits(tx), id = WalletSync.assetId(tx);
+      if (side) move(id, side === 'in' ? units : -units, tx, 'movement');
+      else if ((!asset || id === asset) && !(from && String(tx.date || '') < from)) skipped++;
+      if (separateFee(tx)) move(String(tx.feeAsset).trim().toUpperCase(), -WalletSync.feeUnits(tx), tx, 'fee');
+    }
+    const list = map => [...map].map(([id, units]) => ({ id, asset: WalletSync.assetLabel(id), exact: WalletSync.unitsText(units) })).sort((a, b) => a.asset.localeCompare(b.asset));
+    return { lines, skipped, opening: list(opening), closing: list(balances) };
+  }
+
   // from / to: 'YYYY-MM-DD' or ''. unitPrice(tx) and feePrice(tx) give the recorded price or null.
   // balancePrice(asset, 'opening' | 'closing') gives { price, ... } or null.
   function summarize(transactions, { from = '', to = '', asset = '', unitPrice, feePrice, balancePrice }) {
@@ -156,5 +192,5 @@
     };
   }
 
-  return { LABELS, sideOf, labelOf, labelsFor, needsLabel, labelChange, separateFee, setFakes, isFake, counts, holdings, summarize };
+  return { LABELS, sideOf, labelOf, labelsFor, needsLabel, labelChange, separateFee, setFakes, isFake, counts, holdings, chronological, register, summarize };
 });

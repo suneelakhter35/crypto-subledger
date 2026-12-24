@@ -220,7 +220,7 @@ function isLongTermHolding(acquiredDate,soldDate){
 // cashFeesOnly: the journal cannot book a fee paid in coins yet, so such records stay pending there.
 function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
   const feeOf=cashFeesOnly?transactionFee:transactionFeeValue;
-  if(!costBasisMethods.includes(method))return{supported:false,method,sales:[],totalProceeds:0,totalKnownBasis:0,totalGain:0,completeCount:0,missingPriceCount:0,unknownBasisCount:0};
+  if(!costBasisMethods.includes(method))return{supported:false,method,sales:[],lots:[],totalProceeds:0,totalKnownBasis:0,totalGain:0,completeCount:0,missingPriceCount:0,unknownBasisCount:0};
   const inventories=new Map(),sales=[],pairedDeposits=new Set(),transferOut=new Map();
   const ordered=transactions.filter(tx=>!TxFlows.isFake(tx)).map((tx,index)=>({tx,index})).sort((a,b)=>String(a.tx.date||'').localeCompare(String(b.tx.date||''))||a.index-b.index);
   // Within a day, follow the clock when every record of that day has a time (many files list the newest first).
@@ -330,7 +330,7 @@ function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
     if(['Buy','Reward','Deposit'].includes(tx.type)){
       if(pairedDeposits.has(tx))continue;
       const basis=tx.type==='Deposit'?null:transactionPrice(tx);
-      const lot={qty,basis,unitBasis:basis===null?null:basis/qty,date:tx.date,type:tx.type,sequence:currentOrder};
+      const lot={qty,basis,unitBasis:basis===null?null:basis/qty,date:tx.date,type:tx.type,sequence:currentOrder,tx};
       lotsFor(asset,accountKey(tx),true).push(lot);
       const fee=chargeFee(tx);
       if(basis!==null&&lot.qty>tolerance){lot.basis=fee===null?null:lot.basis+fee;lot.unitBasis=fee===null?null:lot.basis/lot.qty}
@@ -353,7 +353,7 @@ function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
         if(lot.basis!==null)lot.basis=Math.max(0,lot.basis-(lot.unitBasis||0)*removed);
         consume-=removed;
       }
-      if(move>tolerance)destination.push({qty:move,basis:null,unitBasis:null,date:tx.date,type:'Transfer (basis unknown)',sequence:currentOrder});
+      if(move>tolerance)destination.push({qty:move,basis:null,unitBasis:null,date:tx.date,type:'Transfer (basis unknown)',sequence:currentOrder,tx});
       chargeFee(tx);
       continue;
     }
@@ -367,10 +367,12 @@ function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
     const complete=netProceeds!==null&&unknownQty<=tolerance;
     sales.push({tx,asset:WalletSync.assetLabel(asset),qty,grossProceeds,fee,netProceeds,costBasis,unknownQty,complete,gain:complete?netProceeds-costBasis:null,matches});
   }
+  // What is left: every lot still held, with its cost (null when unknown).
+  const lots=[...inventories].flatMap(([asset,accounts])=>[...accounts].flatMap(([account,list])=>list.filter(lot=>lot.qty>tolerance).map(lot=>({...lot,asset,account}))));
   const knownProceeds=sales.reduce((sum,sale)=>sum+(sale.grossProceeds??0),0);
   const totalKnownBasis=sales.reduce((sum,sale)=>sum+sale.costBasis,0);
   return{
-    supported:true,method,sales,totalProceeds:knownProceeds,totalKnownBasis,
+    supported:true,method,sales,lots,totalProceeds:knownProceeds,totalKnownBasis,
     totalGain:sales.reduce((sum,sale)=>sum+(sale.gain??0),0),
     completeCount:sales.filter(sale=>sale.complete).length,
     missingPriceCount:sales.filter(sale=>sale.grossProceeds===null).length,
@@ -420,13 +422,15 @@ function listRows(rows,rowHtml,columns){
 }
 // A transaction table in pages. A changed filter (key) starts again at the first page.
 const pageStates={};
-function pagedTable(element,rows,{key='',indices=null,onDraw=()=>{}}={}){
+function pagedTable(element,rows,{indices=null,...options}={}){pagedRows(element,rows,{...options,draw:shown=>table(shown,true,indices)})}
+// draw turns the rows of one page into HTML.
+function pagedRows(element,rows,{key='',draw,onDraw=()=>{}}){
   const pages=Math.max(1,Math.ceil(rows.length/LIST_LIMIT)),state=pageStates[element.id]?.key===key?pageStates[element.id]:{key,page:0};
   pageStates[element.id]=state;state.page=Math.min(state.page,pages-1);
   const start=state.page*LIST_LIMIT,button=(label,page,off)=>`<button type="button" class="btn alt" data-page="${page}" ${off?'disabled':''}>${label}</button>`;
-  replaceTable(element,table(rows.slice(start,start+LIST_LIMIT),true,indices)+(pages>1?`<nav class="table-pages" aria-label="Pages">${button('First',0,!state.page)}${button('Previous',state.page-1,!state.page)}<span class="small" aria-live="polite">Rows ${(start+1).toLocaleString('en-US')} to ${Math.min(start+LIST_LIMIT,rows.length).toLocaleString('en-US')} of ${rows.length.toLocaleString('en-US')}</span>${button('Next',state.page+1,state.page===pages-1)}${button('Last',pages-1,state.page===pages-1)}</nav>`:''));
+  replaceTable(element,draw(rows.slice(start,start+LIST_LIMIT))+(pages>1?`<nav class="table-pages" aria-label="Pages">${button('First',0,!state.page)}${button('Previous',state.page-1,!state.page)}<span class="small" aria-live="polite">Rows ${(start+1).toLocaleString('en-US')} to ${Math.min(start+LIST_LIMIT,rows.length).toLocaleString('en-US')} of ${rows.length.toLocaleString('en-US')}</span>${button('Next',state.page+1,state.page===pages-1)}${button('Last',pages-1,state.page===pages-1)}</nav>`:''));
   element.querySelectorAll('[data-page]').forEach(item=>{item.onclick=()=>{
-    state.page=Number(item.dataset.page);pagedTable(element,rows,{key,indices,onDraw});
+    state.page=Number(item.dataset.page);pagedRows(element,rows,{key,draw,onDraw});
     const wrap=element.querySelector('.tablewrap');if(wrap)wrap.scrollTop=0;element.scrollIntoView({block:'nearest'});
   }});
   onDraw();
@@ -1831,152 +1835,6 @@ function journal(){
   <section class="card section"><h2>Journal register</h2><div class="tablewrap"><table><thead><tr><th>DATE</th><th>ENTRY</th><th>TX ID</th><th>MEMO</th><th>STATUS</th><th>CURRENCY</th><th>DEBITS</th><th>CREDITS</th></tr></thead><tbody>${entryRows}</tbody></table></div></section>
   <section class="card section"><h2>Journal lines</h2>${lineDetails}</section>
   <div class="notice">Entries use the current chart of accounts and selected reporting currency. This initial posting engine supports valued buys, complete-basis sells, rewards, and crypto-denominated fee transactions. It is not a certified accounting system; review the mapping and your accountant’s policies.</div>`);
-}
-function reportCsv(filename,headers,rows){
-  const content=[headers,...rows].map(row=>row.map(value=>`"${String(value??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
-  const link=document.createElement('a');
-  link.href=URL.createObjectURL(new Blob([content],{type:'text/csv'}));
-  link.download=filename;
-  link.click();
-  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
-}
-function reportTransactionsInRange(range,asOf){
-  let transactions=[...db.transactions];
-  if(!range||range==='all')return transactions.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
-  if(asOf)transactions=transactions.filter(tx=>String(tx.date||'')<=asOf);
-  const end=asOf?new Date(`${asOf}T00:00:00`):new Date();
-  let start;
-  if(range==='ytd')start=new Date(end.getFullYear(),0,1);
-  else{
-    const days=range==='30d'?30:90;
-    start=new Date(end.getFullYear(),end.getMonth(),end.getDate()-days);
-  }
-  return transactions.filter(tx=>{
-    const date=new Date(`${tx.date}T00:00:00`);
-    return !Number.isNaN(date.getTime())&&date>=start&&date<=end;
-  }).sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
-}
-function reportInventory(transactions){
-  return TxFlows.holdings(transactions,walletSourceName).filter(item=>Math.abs(item.qty)>1e-10).sort((a,b)=>b.qty-a.qty);
-}
-function reportTrialBalance(){
-  const ledger=new Map(db.accounts.map(account=>[String(account[0]),{code:String(account[0]),name:String(account[1]),type:String(account[2]),debit:0,credit:0}]));
-  let postedCount=0;
-  for(const entry of db.journalEntries||[]){
-    if(entry.status==='Posted'){
-      postedCount++;
-      for(const line of entry.lines||[]){
-        const account=ledger.get(String(line.accountCode))||{code:String(line.accountCode),name:String(line.accountName||'Unlisted account'),type:'Other',debit:0,credit:0};
-        account.debit+=(Number(line.debit)||0)*100;
-        account.credit+=(Number(line.credit)||0)*100;
-        ledger.set(account.code,account);
-      }
-    }
-  }
-  const rows=[...ledger.values()].map(account=>{
-    const net=(account.debit-account.credit)/100;
-    return {...account,debitBalance:Math.max(0,net),creditBalance:Math.max(0,-net)};
-  }).filter(account=>account.debitBalance>0||account.creditBalance>0);
-  const debit=rows.reduce((sum,account)=>sum+account.debitBalance,0);
-  const credit=rows.reduce((sum,account)=>sum+account.creditBalance,0);
-  return{rows,debit,credit,balanced:Math.abs(debit-credit)<0.005,postedCount};
-}
-function downloadAllTransactionsReport(transactions){
-  reportCsv('apna-all-transactions-report.csv',
-    ['Date','Asset','Type','Category','Quantity','Unit price','Currency','Value','Fee','From address','To address','Wallet name','Fee asset/currency','Review status','Accounting status','Reconciled','Transaction ID'],
-    transactions.map(tx=>[tx.date,tx.asset,tx.type,transactionCategory(tx),tx.qty,tx.price,transactionCurrency(tx),val(tx),tx.fee,tx.from||'',tx.to||'',tx.wallet||'',tx.feeAsset||tx.feeCurrency||tx.priceCurrency||db.settings.currency,tx.status||'Needs review',journalStatus(tx),tx.reconciled?'Reconciled':'Not reconciled',tx.id]));
-}
-function downloadInventoryReport(inventory){
-  reportCsv('apna-inventory-report.csv',
-    ['Asset','Quantity','Wallet or exchange','Activity records','Unit price','Estimated value','Reporting currency'],
-    inventory.map(item=>{
-      const price=marketPriceFor(item.id);
-      return[item.asset,item.qty,item.sources.join('; ')||'Manual / imported',item.activity,price?.price||'',price?moneyRound(price.price*item.qty):'',db.settings.currency];
-    }));
-}
-function downloadBalanceReport(inventory){
-  reportCsv('apna-balance-report.csv',
-    ['Asset','Quantity','Estimated unit price','Estimated balance','Reporting currency'],
-    inventory.map(item=>{
-      const price=marketPriceFor(item.id);
-      return[item.asset,item.qty,price?.price||'',price?moneyRound(price.price*item.qty):'',db.settings.currency];
-    }));
-}
-function downloadTrialBalanceReport(){
-  const trial=reportTrialBalance();
-  reportCsv('apna-trial-balance.csv',
-    ['Account code','Account name','Account type','Debit balance','Credit balance','Currency'],
-    trial.rows.map(account=>[account.code,account.name,account.type,moneyRound(account.debitBalance),moneyRound(account.creditBalance),db.settings.currency]));
-}
-function applyReportFilters(){
-  db.settings.reportRange=document.getElementById('reportRange')?.value||'all';
-  db.settings.reportAsOf=document.getElementById('reportAsOf')?.value||'';
-  save();
-  render();
-}
-function reports(){
-  const range=db.settings.reportRange||'all';
-  const asOf=db.settings.reportAsOf||new Date().toISOString().slice(0,10);
-  const transactions=reportTransactionsInRange(range,asOf);
-  const inventory=reportInventory(transactions);
-  const trial=reportTrialBalance();
-  const tax=calculateTaxResults(db.transactions,db.settings.method);
-  const rewardIncome=db.transactions.filter(tx=>tx.type==='Reward'&&!TxFlows.isFake(tx)&&(!asOf||String(tx.date||'')<=asOf)).reduce((sum,tx)=>sum+(transactionPrice(tx)||0),0);
-  const tradingFees=db.transactions.filter(tx=>(!asOf||String(tx.date||'')<=asOf)&&Number(tx.fee)>0).reduce((sum,tx)=>{
-    const fee=transactionFee(tx);
-    return sum+(fee===null?0:fee);
-  },0);
-  const grossRecorded=transactions.reduce((sum,tx)=>sum+(TxFlows.isFake(tx)||borrowedPrice(tx)?0:val(tx)),0);
-  const reconciled=transactions.filter(tx=>tx.reconciled===true).length;
-  const needsReview=transactions.filter(tx=>tx.status!=='Reviewed').length;
-  const rangeOptions=[['all','All time'],['30d','Last 30 days'],['90d','Last 90 days'],['ytd','Year to date']].map(([value,label])=>`<option value="${value}" ${range===value?'selected':''}>${label}</option>`).join('');
-  const inventoryRows=inventory.length?inventory.map(item=>{
-    const price=marketPriceFor(item.id);
-    return `<tr><td><b>${esc(item.asset)}</b></td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${esc(item.sources.join(', ')||'Manual / imported')}</td><td>${item.activity}</td><td>${price?money(price.price):'—'}</td><td>${price?money(price.price*item.qty):'—'}</td></tr>`;
-  }).join(''):'<tr><td colspan="6" class="empty-state">No inventory balances are available for this report period.</td></tr>';
-  const transactionRows=transactions.length?listRows(transactions,tx=>`<tr><td>${esc(tx.date)}</td><td><b>${esc(tx.asset)}</b></td><td>${esc(tx.type)}</td><td>${esc(transactionCategory(tx))}</td><td>${quantity(tx.qty)}</td><td>${money(val(tx))}</td><td><span class="tag ${tx.status==='Reviewed'?'':'pending'}">${esc(tx.status||'Needs review')}</span></td><td><span class="tag ${tx.reconciled?'':'pending'}">${tx.reconciled?'Reconciled':'Not reconciled'}</span></td></tr>`,8):'<tr><td colspan="8" class="empty-state">No transactions match this report period.</td></tr>';
-  const trialRows=trial.rows.length?trial.rows.map(account=>`<tr><td>${esc(account.code)}</td><td>${esc(account.name)}</td><td>${esc(account.type)}</td><td>${money(account.debitBalance)}</td><td>${money(account.creditBalance)}</td></tr>`).join(''):'<tr><td colspan="5" class="empty-state">No posted journal balances are available.</td></tr>';
-  shell('Accounting Reports',`
-    <div class="grid stats">
-      <section class="card metric-card"><span class="metric-label">Transactions</span><strong class="metric">${transactions.length}</strong><span class="metric-note">${reconciled} reconciled · ${needsReview} need review</span></section>
-      <section class="card metric-card"><span class="metric-label">Inventory assets</span><strong class="metric">${inventory.length}</strong><span class="metric-note">Estimated net positions</span></section>
-      <section class="card metric-card"><span class="metric-label">Gross recorded value</span><strong class="metric">${money(grossRecorded)}</strong><span class="metric-note">Selected reporting period</span></section>
-      <section class="card metric-card"><span class="metric-label">Trial balance</span><strong class="metric">${trial.postedCount?trial.balanced?'Balanced':'Out of balance':'No postings'}</strong><span class="metric-note">${money(trial.debit)} debits · ${money(trial.credit)} credits</span></section>
-    </div>
-    <section class="card">
-      <div class="head"><div><span class="section-eyebrow">REPORT CONTROLS</span><h2>Inventory and transaction period</h2></div></div>
-      <div class="formgrid">
-        <div class="field"><label for="reportRange">Date range</label><select id="reportRange">${rangeOptions}</select></div>
-        <div class="field"><label for="reportAsOf">As of date</label><input id="reportAsOf" type="date" value="${esc(asOf)}"></div>
-      </div>
-      <div class="row"><button class="btn" type="button" onclick="applyReportFilters()">Apply filters</button><button class="btn alt" type="button" onclick="print()">Print report</button></div>
-    </section>
-    <section class="card section" id="balance-report">
-      <div class="head"><div><span class="section-eyebrow">BALANCE REPORT</span><h2>Crypto asset balances</h2><p class="small">Estimated net crypto quantities as of ${esc(asOf)}.</p></div><button class="btn alt" type="button" onclick="downloadBalanceReport(reportInventory(reportTransactionsInRange('${range}','${asOf}')))">Export CSV</button></div>
-      <div class="tablewrap"><table><thead><tr><th>ASSET</th><th>QUANTITY</th><th>WALLET / EXCHANGE</th><th>ACTIVITY</th><th>UNIT PRICE (${esc(db.settings.currency)})</th><th>EST. VALUE (${esc(db.settings.currency)})</th></tr></thead><tbody>${inventoryRows}</tbody></table></div>
-    </section>
-    <section class="card section" id="all-transactions-report">
-      <div class="head"><div><span class="section-eyebrow">ALL TRANSACTIONS REPORT</span><h2>Transaction register</h2><p class="small">${transactions.length} records in the selected period.</p></div><button class="btn alt" type="button" onclick="downloadAllTransactionsReport(reportTransactionsInRange('${range}','${asOf}'))">Export CSV</button></div>
-      <div class="tablewrap"><table><thead><tr><th>DATE</th><th>ASSET</th><th>TYPE</th><th>CATEGORY</th><th>QUANTITY</th><th>RECORDED VALUE</th><th>REVIEW</th><th>RECONCILIATION</th></tr></thead><tbody>${transactionRows}</tbody></table></div>
-    </section>
-    <section class="card section" id="inventory-report">
-      <div class="head"><div><span class="section-eyebrow">INVENTORY REPORT</span><h2>Asset inventory by quantity</h2><p class="small">Net units and source activity for each asset.</p></div><button class="btn alt" type="button" onclick="downloadInventoryReport(reportInventory(reportTransactionsInRange('${range}','${asOf}')))">Export CSV</button></div>
-      <div class="tablewrap"><table><thead><tr><th>ASSET</th><th>INVENTORY QUANTITY</th><th>SOURCE</th><th>ACTIVITY</th><th>UNIT PRICE (${esc(db.settings.currency)})</th><th>EST. VALUE (${esc(db.settings.currency)})</th></tr></thead><tbody>${inventoryRows}</tbody></table></div>
-    </section>
-    <section class="card section" id="crypto-accounting-reports">
-      <div class="head"><div><span class="section-eyebrow">CRYPTO ACCOUNTING REPORTS</span><h2>Ledger and income summaries</h2></div><button class="btn alt" type="button" onclick="downloadTrialBalanceReport()">Export trial balance CSV</button></div>
-      <div class="grid stats">
-        <div class="card"><div class="muted">Reward income candidates</div><div class="metric">${money(rewardIncome)}</div></div>
-        <div class="card"><div class="muted">Recorded fees</div><div class="metric">${money(tradingFees)}</div></div>
-        <div class="card"><div class="muted">Realized gain / loss</div><div class="metric">${money(tax.totalGain)}</div></div>
-        <div class="card"><div class="muted">Incomplete cost-basis sales</div><div class="metric">${tax.unknownBasisCount}</div></div>
-      </div>
-      <h3 style="margin-top:18px">Trial balance</h3>
-      <div class="tablewrap"><table><thead><tr><th>CODE</th><th>ACCOUNT</th><th>TYPE</th><th>DEBIT BALANCE</th><th>CREDIT BALANCE</th></tr></thead><tbody>${trialRows}</tbody><tfoot><tr><th colspan="3">Totals</th><th>${money(trial.debit)}</th><th>${money(trial.credit)}</th></tr></tfoot></table></div>
-      <p><a class="btn alt" href="journal.html">Open General Ledger</a> <a class="btn alt" href="tax.html">Open Crypto Tax</a></p>
-    </section>
-    <div class="notice">Balance and inventory quantities are estimates from recorded activity. Recorded prices and Binance quotes may be incomplete. Trial balance and tax summaries remain subject to accounting and tax professional review.</div>
-  `);
 }
 function tax(){
   const usProfile=usesUSTaxProfile(),currentYear=new Date().getFullYear();

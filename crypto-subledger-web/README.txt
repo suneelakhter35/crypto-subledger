@@ -77,6 +77,15 @@ HISTORICAL PRICES
 4. USD prices use USDT/USDC markets and treat those stablecoins as USD. Other reporting currencies use a direct pair or convert through available USDT spot markets; the app does not label USDT as another fiat currency.
 5. Unsupported pairs, missing historical candles, or network/API failures are shown in the import or Pricing status. Imports remain saved if automatic pricing is unavailable. Verify every fetched price before accounting or tax use.
 
+REPORTS
+Open Reports, choose a report, and filter it by wallet, coin and period. Every report can be printed or exported as CSV; the CSV always has all rows, the page and a print show 200 at a time.
+- Inventory Report: coins on hand at a date, their cost with the chosen method, market value, unrealized gain or loss, and the lots that are left. There is no gain or loss when the cost is not fully known.
+- Balance Check Report: balances in this software against those last read from the blockchain, differences first. To read them again, open the wallet.
+- Balance Report: opening balance, in, out, fees and closing balance of every coin in every wallet.
+- All Transaction Report: every saved transaction. Fake tokens are listed and marked, but not counted.
+- Register: every movement, oldest first, with the balance after it, like a bank statement. Coin fees have their own line.
+- Ledger summary: the trial balance, income, fees and realized result.
+
 US TAX WORKPAPER
 1. In Settings, set Tax jurisdiction to US, USA, or United States, and set reporting currency to USD.
 2. Open Crypto Tax and select the tax year.
