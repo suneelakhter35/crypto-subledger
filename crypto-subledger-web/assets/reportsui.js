@@ -23,6 +23,7 @@ function reportPeriod(period,today=new Date().toISOString().slice(0,10)){
 function setReport(change){
   if(change.period&&change.period!=='custom')Object.assign(change,reportPeriod(change.period));
   else if('from' in change||'to' in change)change.period='custom';
+  if(change.report&&change.report!==reportView.report)playEntrance('section-enter');
   Object.assign(reportView,change);
   sessionStorage.setItem(REPORT_VIEW_KEY,JSON.stringify(reportView));
   const focused=document.activeElement?.id;
