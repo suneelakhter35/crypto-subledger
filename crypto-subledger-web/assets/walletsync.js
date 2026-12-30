@@ -385,8 +385,9 @@
     }
   }
 
-  // Fetches a complete dataset. Etherscan returns at most 10,000 rows per query
-  // window, so the window slides forward by block number until a short page.
+  // Fetches a complete dataset. Etherscan returns at most 10,000 rows per query window, so the window slides forward
+  // by block number. A page can hold fewer rows than asked for (999 instead of 1,000) while more follow, so a short
+  // page is never taken as the end: the end is a window with nothing after its first block.
   async function fetchDataset(dataset, context) {
     const { address, chainId, key, onProgress = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = context;
     const pageSize = 1000;
@@ -396,7 +397,7 @@
         onProgress({ action: dataset.action, label: dataset.label, count: rows.length, page });
         const batch = await callEtherscan({ chainid: chainId, module: 'account', action: dataset.action, address, blocktype: 'blocks', page, offset: pageSize, apikey: key }, context);
         rows.push(...batch);
-        if (batch.length < pageSize) break;
+        if (!batch.length) break;
         await sleep(220);
       }
       return rows;
@@ -410,7 +411,7 @@
       // Etherscan does not number token events, so one transaction can hold two rows that look exactly the same and
       // are still two transfers. Rows are therefore never dropped for looking alike.
       rows.push(...batch);
-      if (batch.length < pageSize) return rows;
+      if (!batch.length) return rows;
       const lastBlock = Number(batch[batch.length - 1].blockNumber);
       if (!Number.isFinite(lastBlock)) throw Error(`${dataset.label}: Etherscan returned rows without block numbers.`);
       if (lastBlock > startblock) {
@@ -419,7 +420,8 @@
         startblock = lastBlock;
         page = 1;
       } else {
-        // Over 1,000 rows inside one block: page through that block.
+        if (batch.length < 100) return rows;
+        // Many rows inside one block: page through that block.
         const content = batch.map(row => rowKey(dataset.action, row)).join();
         if (content === previous || page >= 10) throw Error(`${dataset.label}: could not page past block ${lastBlock}. No rows were saved.`);
         previous = content;
