@@ -165,6 +165,29 @@ test('fetches past the 10,000-row window by sliding the start block', async () =
   assert.ok(calls.length >= 3);
 });
 
+test('keeps identical transfers of one transaction, also where a page ends inside a block', async () => {
+  const row = index => ({ hash: `0x${Math.floor(index / 2).toString(16)}`, blockNumber: String(1000 + Math.floor(index / 3)), timeStamp: '1700000000', from: OTHER, to: WALLET, value: '5000000', contractAddress: USDC, tokenSymbol: 'USDC', tokenDecimal: '6' });
+  const rows = Array.from({ length: 2600 }, (_, index) => row(index));
+  // 1,500 transfers in one block need more than one page of that block.
+  for (let index = 0; index < 1500; index++) rows.push({ ...row(index), hash: `0xb${Math.floor(index / 2).toString(16)}`, blockNumber: '5000' });
+  const starts = [];
+  const fetchJson = async url => {
+    const params = new URL(url).searchParams, start = Number(params.get('startblock')), page = Number(params.get('page'));
+    starts.push(start);
+    const result = rows.filter(item => Number(item.blockNumber) >= start).slice((page - 1) * 1000, page * 1000);
+    return { status: '1', message: 'OK', result };
+  };
+  const context = { address: WALLET, chainId: 1, key: 'k', fetchJson, sleep: async () => {} }, dataset = { action: 'tokentx', label: 'ERC-20 token transfers' };
+  const tokentx = await ws.fetchDataset(dataset, context);
+  assert.equal(tokentx.length, rows.length);
+  const { records } = ws.normalizeHistory({ tokentx }, { address: WALLET, chainId: 1 });
+  assert.equal(new Set(records.map(record => record.sourceKey)).size, rows.length);
+  assert.equal(ws.softwareBalances(records, WALLET, 1)[USDC].exact, String(rows.length * 5));
+  starts.length = 0;
+  assert.equal((await ws.fetchDataset(dataset, { ...context, startblock: 5000 })).length, 1500);
+  assert.ok(starts.every(start => start === 5000));
+});
+
 test('retries rate limits and explains key and plan errors', async () => {
   let attempts = 0;
   const fetchJson = async () => (++attempts < 2 ? { status: '0', message: 'NOTOK', result: 'Max calls per sec rate limit reached (5/sec)' } : { status: '1', message: 'OK', result: [] });

@@ -390,45 +390,39 @@
   async function fetchDataset(dataset, context) {
     const { address, chainId, key, onProgress = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = context;
     const pageSize = 1000;
-    const rows = [];
-    const seen = new Set();
-    const keep = batch => {
-      let fresh = 0;
-      for (const row of batch) {
-        const id = rowKey(dataset.action, row);
-        if (seen.has(id)) continue;
-        seen.add(id);
-        rows.push(row);
-        fresh++;
-      }
-      return fresh;
-    };
+    let rows = [];
     if (dataset.paged) {
       for (let page = 1; page <= 50; page++) {
         onProgress({ action: dataset.action, label: dataset.label, count: rows.length, page });
         const batch = await callEtherscan({ chainid: chainId, module: 'account', action: dataset.action, address, blocktype: 'blocks', page, offset: pageSize, apikey: key }, context);
-        keep(batch);
+        rows.push(...batch);
         if (batch.length < pageSize) break;
         await sleep(220);
       }
       return rows;
     }
-    let startblock = 0;
+    let startblock = Number(context.startblock) || 0;
     let page = 1;
+    let previous = '';
     for (let guard = 0; guard < 10000; guard++) {
       onProgress({ action: dataset.action, label: dataset.label, count: rows.length, page });
       const batch = await callEtherscan({ chainid: chainId, module: 'account', action: dataset.action, address, startblock, endblock: 999999999, page, offset: pageSize, sort: 'asc', apikey: key }, context);
-      const fresh = keep(batch);
+      // Etherscan does not number token events, so one transaction can hold two rows that look exactly the same and
+      // are still two transfers. Rows are therefore never dropped for looking alike.
+      rows.push(...batch);
       if (batch.length < pageSize) return rows;
       const lastBlock = Number(batch[batch.length - 1].blockNumber);
       if (!Number.isFinite(lastBlock)) throw Error(`${dataset.label}: Etherscan returned rows without block numbers.`);
       if (lastBlock > startblock) {
-        // Restart the window at the last block (inclusive); duplicates are dropped by key.
+        // That block may be cut off here, so it is taken out and read again in full from the next window.
+        rows = rows.filter(row => Number(row.blockNumber) < lastBlock);
         startblock = lastBlock;
         page = 1;
       } else {
         // Over 1,000 rows inside one block: page through that block.
-        if (!fresh || page >= 10) throw Error(`${dataset.label}: could not page past block ${lastBlock}. No rows were saved.`);
+        const content = batch.map(row => rowKey(dataset.action, row)).join();
+        if (content === previous || page >= 10) throw Error(`${dataset.label}: could not page past block ${lastBlock}. No rows were saved.`);
+        previous = content;
         page++;
       }
       await sleep(220);

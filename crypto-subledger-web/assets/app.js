@@ -1279,9 +1279,28 @@ async function runWalletSync(address,chainId){
   const stats=fetched.stats;
   const summary=`Synced ${fetched.records.length} on-chain records: ${added} new, ${already} already in the software.${stats.failed?` ${stats.failed} failed transaction${stats.failed===1?' was':'s were'} booked as gas only.`:''}${stats.zeroValue?` ${stats.zeroValue} zero-value transfer${stats.zeroValue===1?' was':'s were'} ignored: these are address-poisoning attempts, so never copy a recipient address from this wallet's history.`:''}${stats.hiddenSkipped?` ${stats.hiddenSkipped} record${stats.hiddenSkipped===1?'':'s'} of removed fake tokens skipped.`:''}`;
   render();setSyncMessage(summary,'ok');
-  await checkWalletBalances(id,summary);
-  const toPrice=imported.filter(TxFlows.counts);
-  if(toPrice.length)await updateImportedPrices(toPrice,'syncMessage',summary);
+  await checkWalletBalances(id,summary,'real',imported);
+}
+// Books what happened since the last sync, so a live balance is never compared with older records. Returns the new records.
+async function catchUpWallet(sync,key){
+  if(!Number(sync?.lastBlock))return [];
+  const {id,address,chainId}=sync;
+  // Starts a few blocks early: the explorer lists some transfers later than others. Known records are not added twice.
+  const raw=await WalletSync.fetchHistory({address,chainId,key,startblock:Math.max(0,Number(sync.lastBlock)-50),fetchJson:etherscanFetchJson});
+  const fetched=WalletSync.normalizeHistory(raw,{address,chainId,hiddenContracts:hiddenContractsFor(chainId)});
+  const keys=new Set(db.transactions.map(tx=>String(tx.sourceKey||'')));
+  if(fetched.records.every(record=>keys.has(record.sourceKey)))return [];
+  // The totals of the last full sync stay as they are: this read covers only the newest blocks.
+  const {datasetCounts,stats,zeroValueByContract,lastAdded,lastAlready}=sync;
+  const {imported}=await bookWalletHistory(address,chainId,fetched,{datasetCounts,stats,zeroValueByContract,lastAdded,lastAlready,lastSyncedAt:new Date().toISOString(),lastBlock:Math.max(Number(sync.lastBlock),fetched.lastBlock)});
+  const full=syncState.fetched[id];
+  if(full){
+    const have=new Set(full.records.map(record=>record.sourceKey));
+    full.records.push(...fetched.records.filter(record=>!have.has(record.sourceKey)));
+    full.failedHashes=[...new Set([...(full.failedHashes||[]),...fetched.failedHashes])];
+  }
+  if(imported.length)delete syncState.causes[id];
+  return imported;
 }
 async function findDifferenceCauses(id){
   const sync=syncRecord(id);if(!sync||syncState.busy)return;
@@ -1446,23 +1465,34 @@ function syncStepFix(sync){
   return `${safe.length?`<div class="row cause-toolbar"><button type="button" class="btn" onclick="fixAllSafeCauses('${id}')">Fix all (${safe.length} cause${safe.length===1?'':'s'})</button><span class="small">Manual records are never removed automatically.</span></div>`:''}${projectedNote}${cards}${residualHtml}`;
 }
 // mode 'real' checks the coin and every token that is not flagged; mode 'fake' checks only flagged tokens.
-async function checkWalletBalances(id,prefix='',mode='real'){
-  const sync=syncRecord(id);if(!sync)return;
+async function checkWalletBalances(id,prefix='',mode='real',toPrice=[]){
+  const sync=syncRecord(id);if(!sync||syncState.busy)return;
   syncState.selected=id;
   const key=takeSyncKey();
   if(!key){render();setSyncMessage('Enter your Etherscan API key above to read on-chain balances.','error');return}
   const network=syncNetwork(sync);
-  const software=WalletSync.softwareBalances(db.transactions,sync.address,sync.chainId);
-  const flagged=new Set(fakeCandidatesFor(sync).map(item=>item.contract));
-  if(!software.native)software.native={key:'native',asset:network.nativeAsset,contract:'',qty:0,decimals:18};
+  const status=document.getElementById(mode==='fake'?'fakeBalanceStatus':'balanceStatus');
+  const caughtUp=[];let catchUpError='',software,flagged;
+  const readRecords=()=>{
+    software=WalletSync.softwareBalances(db.transactions,sync.address,sync.chainId);
+    flagged=new Set(fakeCandidatesFor(sync).map(item=>item.contract));
+    if(!software.native)software.native={key:'native',asset:network.nativeAsset,contract:'',qty:0,exact:'0',decimals:18};
+  };
+  const catchUp=async()=>{
+    if(mode!=='real'||catchUpError)return 0;
+    if(status)status.textContent=`${prefix?prefix+' ':''}Looking for transactions since the last sync…`;
+    try{const added=await catchUpWallet(sync,key);caughtUp.push(...added);return added.length}
+    catch(error){catchUpError=error.message;return 0}
+  };
+  syncState.busy=true;
+  try{
+  await catchUp();readRecords();
   const entries=Object.values(software).filter(entry=>mode==='fake'?flagged.has(entry.key):!flagged.has(entry.key));
   const balances=mode==='fake'&&sync.onchain?{...sync.onchain.balances}:{};
   if(mode==='real'&&sync.onchain)for(const [entryKey,value] of Object.entries(sync.onchain.balances))if(flagged.has(entryKey))balances[entryKey]=value;
-  const status=document.getElementById(mode==='fake'?'fakeBalanceStatus':'balanceStatus');
-  let done=0;
-  for(const entry of entries){
+  const readBalances=async list=>{let done=0;for(const entry of list){
     done++;
-    if(status)status.textContent=`${prefix?prefix+' ':''}Reading on-chain balance ${done} of ${entries.length} (${entry.asset})…`;
+    if(status)status.textContent=`${prefix?prefix+' ':''}Reading on-chain balance ${done} of ${list.length} (${entry.asset})…`;
     if(entry.key.startsWith('symbol:')){balances[entry.key]={asset:entry.asset,contract:'',error:'No token contract recorded (manual or CSV record), so the chain cannot be checked.'};continue}
     try{
       const params=entry.key==='native'?{chainid:sync.chainId,module:'account',action:'balance',address:sync.address,tag:'latest',apikey:key}:{chainid:sync.chainId,module:'account',action:'tokenbalance',contractaddress:entry.contract,address:sync.address,tag:'latest',apikey:key};
@@ -1473,13 +1503,27 @@ async function checkWalletBalances(id,prefix='',mode='real'){
       balances[entry.key].qty=Number(balances[entry.key].exact);
     }catch(error){balances[entry.key]={asset:entry.asset,contract:entry.contract,error:error.message}}
     await new Promise(resolve=>setTimeout(resolve,220));
+  }};
+  await readBalances(entries);
+  // A busy wallet can receive a transfer while its balances are being read. Such a gap closes by reading both again.
+  for(let round=0;round<3&&mode==='real';round++){
+    if(!WalletSync.compareBalances(software,balances).some(row=>row.status==='difference'&&!flagged.has(row.key)))break;
+    const before=software;
+    if(!await catchUp())break;
+    readRecords();
+    await readBalances(Object.values(software).filter(entry=>!flagged.has(entry.key)&&(entry.exact!==before[entry.key]?.exact||!balances[entry.key])));
   }
   sync.onchain={checkedAt:mode==='fake'&&sync.onchain?sync.onchain.checkedAt:new Date().toISOString(),fakeCheckedAt:mode==='fake'?new Date().toISOString():sync.onchain?.fakeCheckedAt,balances};
-  save();render();
+  syncState.busy=false;save();render();
   if(mode==='fake'){setSyncMessage(`Read the on-chain balance of ${entries.length} flagged token${entries.length===1?'':'s'}. Spoofed tokens usually show a balance that does not match their transfers.`,'ok');return}
   const rows=WalletSync.compareBalances(software,balances).filter(row=>!flagged.has(row.key));
   const differences=rows.filter(row=>row.status==='difference').length;
-  setSyncMessage(`${prefix?prefix+' ':''}Real tokens: ${rows.filter(row=>row.status==='match').length} match, ${differences} with a difference.${differences?' Use "Find causes" in step 3.':''}`,differences?'warn':'ok');
+  const news=(caughtUp.length?`Added ${caughtUp.length} new transaction${caughtUp.length===1?'':'s'} since the last sync. `:'')+(catchUpError?`New transactions could not be read (${catchUpError}), so a difference may only mean the records are older than the balance. `:'');
+  const message=`${prefix?prefix+' ':''}${news}Real tokens: ${rows.filter(row=>row.status==='match').length} match, ${differences} with a difference.${differences?' Use "Find causes" in step 3.':''}`;
+  setSyncMessage(message,differences||catchUpError?'warn':'ok');
+  const unpriced=[...toPrice,...caughtUp].filter(TxFlows.counts);
+  if(unpriced.length)await updateImportedPrices(unpriced,'syncMessage',message);
+  }finally{syncState.busy=false}
 }
 function mergePoisoning(existing,incoming){
   const merged=new Map();
@@ -2098,6 +2142,7 @@ async function checkWalletApiBalance(id,keyOverride){
   if(!resultElement)return false;
   if(statusElement)statusElement.textContent='Checking…';
   try{
+    const added=key&&!isImportedWallet(wallet)&&walletProfileNetwork(wallet)?.chainId?await catchUpWallet(syncRecord(syncId(walletProfileNetwork(wallet).chainId,wallet.address)),key):[];
     const balance=await fetchWalletApiBalance(wallet,key);
     wallet.apiBalance=balance;
     wallet.apiBalanceCheckedAt=new Date().toISOString();
@@ -2105,6 +2150,8 @@ async function checkWalletApiBalance(id,keyOverride){
     resultElement.textContent=`${quantity(balance)} ${wallet.token}`;
     if(checkedAtElement)checkedAtElement.textContent=`Checked ${new Date(wallet.apiBalanceCheckedAt).toLocaleString()}`;
     if(statusElement)statusElement.textContent='';
+    // New transactions change the software balance too, so the whole page is drawn again.
+    if(added.length)render();
     return true;
   }catch(error){
     if(statusElement)statusElement.textContent=`Unavailable: ${error.message}`;
@@ -2132,8 +2179,10 @@ async function checkAllWalletApiBalances(){
       else failed++;
     }
   }finally{
-    if(button)button.disabled=false;
-    if(status)status.textContent=`Updated ${updated} of ${wallets.length} wallet balances.${failed?` ${failed} check${failed===1?'':'s'} failed.`:''}${skipped?` ${skipped} EVM check${skipped===1?'':'s'} skipped because no key was entered.`:''}`;
+    // The page may have been drawn again meanwhile.
+    const currentButton=document.getElementById('refreshAllWalletBalances'),currentStatus=document.getElementById('overview-wallet-bulk-status');
+    if(currentButton)currentButton.disabled=false;
+    if(currentStatus)currentStatus.textContent=`Updated ${updated} of ${wallets.length} wallet balances.${failed?` ${failed} check${failed===1?'':'s'} failed.`:''}${skipped?` ${skipped} EVM check${skipped===1?'':'s'} skipped because no key was entered.`:''}`;
   }
 }
 function refreshWalletSoftwareBalance(id){
