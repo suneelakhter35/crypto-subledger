@@ -1289,7 +1289,7 @@ async function runWalletSync(address,chainId){
   }
   // Everything was fetched before this point, so a failed request never leaves a partial sync.
   let booked;
-  try{booked=await bookWalletHistory(address,chainId,fetched,{lastSyncedAt:new Date().toISOString(),lastBlock:fetched.lastBlock})}catch(error){
+  try{booked=await bookWalletHistory(address,chainId,fetched,{lastSyncedAt:new Date().toISOString(),lastBlock:fetched.lastBlock,fullHistory:true})}catch(error){
     syncState.busy=false;render();
     setSyncMessage(error.message,'error');
     return;
@@ -1306,13 +1306,16 @@ async function catchUpWallet(sync,key){
   if(!Number(sync?.lastBlock))return [];
   const {id,address,chainId}=sync;
   // Starts a few blocks early: the explorer lists some transfers later than others. Known records are not added twice.
-  const raw=await WalletSync.fetchHistory({address,chainId,key,startblock:Math.max(0,Number(sync.lastBlock)-50),fetchJson:etherscanFetchJson});
+  // Older versions could stop in the middle of a long history. Such a wallet is read from the beginning once, which adds what is missing.
+  const complete=sync.fullHistory===true;
+  const raw=await WalletSync.fetchHistory({address,chainId,key,startblock:complete?Math.max(0,Number(sync.lastBlock)-50):0,fetchJson:etherscanFetchJson});
   const fetched=WalletSync.normalizeHistory(raw,{address,chainId,hiddenContracts:hiddenContractsFor(chainId)});
   const keys=new Set(db.transactions.map(tx=>String(tx.sourceKey||'')));
-  if(fetched.records.every(record=>keys.has(record.sourceKey)))return [];
+  if(complete&&fetched.records.every(record=>keys.has(record.sourceKey)))return [];
   // The totals of the last full sync stay as they are: this read covers only the newest blocks.
-  const {datasetCounts,stats,zeroValueByContract,lastAdded,lastAlready}=sync;
-  const {imported}=await bookWalletHistory(address,chainId,fetched,{datasetCounts,stats,zeroValueByContract,lastAdded,lastAlready,lastSyncedAt:new Date().toISOString(),lastBlock:Math.max(Number(sync.lastBlock),fetched.lastBlock)});
+  const {lastAdded,lastAlready}=sync;
+  const {datasetCounts,stats,zeroValueByContract}=complete?sync:{...fetched,datasetCounts:Object.fromEntries(Object.entries(raw).map(([action,rows])=>[action,rows.length]))};
+  const {imported}=await bookWalletHistory(address,chainId,fetched,{datasetCounts,stats,zeroValueByContract,lastAdded,lastAlready,lastSyncedAt:new Date().toISOString(),lastBlock:Math.max(Number(sync.lastBlock),fetched.lastBlock),fullHistory:true});
   const full=syncState.fetched[id];
   if(full){
     const have=new Set(full.records.map(record=>record.sourceKey));

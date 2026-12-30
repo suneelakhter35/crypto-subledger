@@ -188,6 +188,19 @@ test('keeps identical transfers of one transaction, also where a page ends insid
   assert.ok(starts.every(start => start === 5000));
 });
 
+test('reads the whole history when Etherscan returns pages that are a little short', async () => {
+  const rows = Array.from({ length: 2423 }, (_, index) => ({ hash: `0x${index.toString(16)}`, blockNumber: String(1000 + index), from: OTHER, to: WALLET, value: '1' }));
+  for (const cap of [1000, 999, 500]) {
+    const fetchJson = async url => {
+      const params = new URL(url).searchParams, page = Number(params.get('page'));
+      return { status: '1', message: 'OK', result: rows.filter(row => Number(row.blockNumber) >= Number(params.get('startblock'))).slice((page - 1) * 1000, (page - 1) * 1000 + cap) };
+    };
+    const result = await ws.fetchDataset({ action: 'tokentx', label: 'ERC-20 token transfers' }, { address: WALLET, chainId: 1, key: 'k', fetchJson, sleep: async () => {} });
+    assert.equal(new Set(result.map(row => row.hash)).size, 2423, `pages of ${cap}`);
+    assert.equal(result.length, 2423, `pages of ${cap}`);
+  }
+});
+
 test('retries rate limits and explains key and plan errors', async () => {
   let attempts = 0;
   const fetchJson = async () => (++attempts < 2 ? { status: '0', message: 'NOTOK', result: 'Max calls per sec rate limit reached (5/sec)' } : { status: '1', message: 'OK', result: [] });
