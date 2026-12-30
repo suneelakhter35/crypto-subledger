@@ -408,12 +408,31 @@ window.addEventListener('beforeunload',event=>{if(WorkspaceStore.busy())event.pr
 
 function setTheme(theme,persist=false){document.documentElement.dataset.theme=theme;if(persist)localStorage.setItem('subledger-theme',theme);const button=document.querySelector('#themeToggle');if(button){button.setAttribute('aria-label',`Switch to ${theme==='dark'?'light':'dark'} mode`);button.setAttribute('aria-pressed',String(theme==='dark'))}}
 function toggleTheme(){setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark',true)}
-function shell(title,content){
+// loading: the page frame before the saved data is read.
+function shell(title,content,loading=false){
   document.title='Apna SubLedger | '+title;
   const isOverview=page==='index';
   const theme=document.documentElement.dataset.theme==='dark'?'dark':'light';
   const themeButton=`<button type="button" class="theme-toggle" id="themeToggle" aria-label="Switch to ${theme==='dark'?'light':'dark'} mode" aria-pressed="${theme==='dark'}" onclick="toggleTheme()"><span class="theme-toggle-track" aria-hidden="true"><svg class="theme-icon sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"></path></svg><svg class="theme-icon moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20.2 15.4A8.5 8.5 0 0 1 8.6 3.8 8.5 8.5 0 1 0 20.2 15.4Z"></path></svg><span class="theme-toggle-thumb"></span></span></button>`;
-  document.querySelector('#app').innerHTML=`<div class="shell"><aside class="side"><div class="brand">◈ Apna <span>SubLedger</span></div><nav class="nav" aria-label="Main navigation"><small>WORKSPACE</small>${nav.map(n=>`<a class="${page===n[0]?'active':''}" ${page===n[0]?'aria-current="page"':''} href="${n[2]}">${n[1]}</a>`).join('')}</nav><p class="small side-foot">Private local workspace<br>Data stays in this browser</p></aside><main><header class="top"><div class="top-title"><div class="kicker">${isOverview?'PORTFOLIO OVERVIEW':'CRYPTO ACCOUNTING WORKSPACE'}</div><h1>${title}</h1><div class="muted">${esc(db.settings.org)}${isOverview?'':` · ${db.settings.currency}`}</div></div><div class="top-actions">${themeButton}${isOverview?'<span class="sync-status"><span aria-hidden="true">●</span> Private · Local</span>':'<span class="pill">● Local workspace</span>'}</div></header>${content}<div class="foot">Prototype only · Data stays in this browser · Back up regularly.</div></main></div>`;
+  const side=`<aside class="side"><div class="brand">◈ Apna <span>SubLedger</span></div><nav class="nav" aria-label="Main navigation"><small>WORKSPACE</small>${nav.map(n=>`<a class="${page===n[0]?'active':''}" ${page===n[0]?'aria-current="page"':''} href="${n[2]}">${n[1]}</a>`).join('')}</nav><p class="small side-foot">Private local workspace<br>Data stays in this browser</p></aside>`;
+  const main=`<main><header class="top"><div class="top-title"><div class="kicker">${isOverview?'PORTFOLIO OVERVIEW':'CRYPTO ACCOUNTING WORKSPACE'}</div><h1>${title}</h1><div class="muted">${loading?'&nbsp;':esc(db.settings.org)+(isOverview?'':` · ${db.settings.currency}`)}</div></div><div class="top-actions">${themeButton}${isOverview?'<span class="sync-status"><span aria-hidden="true">●</span> Private · Local</span>':'<span class="pill">● Local workspace</span>'}</div></header>${content}<div class="foot">Prototype only · Data stays in this browser · Back up regularly.</div></main>`;
+  // The menu is drawn once, so it never moves or flashes when the page is drawn again.
+  const current=document.querySelector('.shell > main');
+  if(current)current.outerHTML=main;
+  else document.querySelector('#app').innerHTML=`<div class="shell">${side}${main}</div>`;
+}
+// Plays an entrance animation (see "Changing tabs" in style.css) on what is drawn next, once.
+function playEntrance(name){
+  const root=document.documentElement;
+  root.classList.remove(name);void root.offsetWidth;root.classList.add(name);
+  clearTimeout(playEntrance[name]);playEntrance[name]=setTimeout(()=>root.classList.remove(name),1000);
+}
+// Content comes from below when the new tab is further down the menu, and from above when it is further up.
+function playTabEntrance(){
+  const tab=nav.findIndex(([id])=>id===page),last=sessionStorage.getItem('subledger-last-tab');
+  sessionStorage.setItem('subledger-last-tab',tab);
+  document.documentElement.style.setProperty('--enter-from',last===null||Number(last)===tab?'10px':tab>Number(last)?'26px':'-26px');
+  playEntrance('page-enter');
 }
 // Long lists show their first rows only: a page with thousands of rows stops responding.
 const LIST_LIMIT=200;
@@ -878,6 +897,7 @@ function transactions(){
 }
 function setTransactionTab(tab){
   if(!['all','unlabelled','review','priced','unpriced'].includes(tab))return;
+  if(tab!==transactionTab)playEntrance('section-enter');
   transactionTab=tab;
   render();
 }
@@ -2280,7 +2300,7 @@ async function refreshStoredPages(){
 }
 async function startApp(){
   const app=document.getElementById('app');
-  app.innerHTML='<p class="app-loading" role="status">Opening your workspace…</p>';
+  shell((nav.find(([id])=>id===page)||nav[0])[1].replace(/^\S+ /,''),'<p class="app-loading" role="status">Opening your workspace…</p>',true);
   let stored;
   await refreshStoredPages();
   try{stored=await WorkspaceStore.load();db=readWorkspace(stored)}
@@ -2289,6 +2309,7 @@ async function startApp(){
   if(stored)navigator.storage?.persist?.().catch(()=>{});
   if(repairRecordIds())save();
   ensureAccountingSchema();
+  playTabEntrance();
   render();
 }
 startApp();

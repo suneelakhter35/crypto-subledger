@@ -148,7 +148,19 @@ body {
   border-radius: 999px;
   color: var(--sidebar-text);
   text-decoration: none;
+  isolation: isolate;
   transition: background-color .15s ease, color .15s ease, transform .18s ease;
+}
+
+/* The highlight of the open tab. It has its own name, so it glides to the next tab when the page changes. */
+.nav a.active::after {
+  position: absolute;
+  z-index: -1;
+  inset: -1px;
+  border-radius: 999px;
+  background: var(--sidebar-active-bg);
+  content: "";
+  view-transition-name: nav-pill;
 }
 
 .nav a::before {
@@ -163,21 +175,15 @@ body {
 }
 
 .nav a.active {
-  background: var(--sidebar-active-bg);
   color: var(--sidebar-text-active);
 }
 
 .nav a.active::before {
   background: var(--accent);
-  animation: nav-indicator-enter 300ms cubic-bezier(.16,1,.3,1) both;
+  view-transition-name: nav-bar;
 }
 
-@keyframes nav-indicator-enter {
-  from { opacity: 0; transform: scaleY(.25); }
-  to { opacity: 1; transform: scaleY(1); }
-}
-
-.nav a:hover {
+.nav a:not(.active):hover {
   background: var(--sidebar-active-bg);
   color: var(--sidebar-text-active);
   transform: translateX(3px);
@@ -200,12 +206,6 @@ main {
   max-width: 1540px;
   margin: auto;
   padding: 27px 33px 32px;
-  animation: tab-content-enter 360ms cubic-bezier(.22,.8,.2,1) both;
-}
-
-@keyframes tab-content-enter {
-  from { opacity: 0; transform: translateY(9px); }
-  to { opacity: 1; transform: translateY(0); }
 }
 
 .top {
@@ -358,25 +358,13 @@ main {
   border-radius: 12px;
   background: var(--surface);
   box-shadow: var(--shadow);
-  animation: card-enter 400ms ease both;
-  transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease;
+  transition: border-color .16s ease, box-shadow .16s ease;
 }
 
 .card:hover {
   border-color: var(--line-strong);
   box-shadow: var(--shadow-hover);
-  transform: translateY(-2px);
 }
-
-@keyframes card-enter {
-  from { opacity: 0; transform: translateY(12px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.card:nth-child(2) { animation-delay: 60ms; }
-.card:nth-child(3) { animation-delay: 120ms; }
-.card:nth-child(4) { animation-delay: 180ms; }
-.card:nth-child(5) { animation-delay: 240ms; }
 
 .dashboard-toolbar {
   display: flex;
@@ -1889,10 +1877,7 @@ input[type="file"] {
     transition-duration: .01ms !important;
   }
 
-  .card,
   .flow-bar,
-  .shell > main,
-  .nav a.active::before,
   .reconcile-toggle.unreconciled {
     animation: none !important;
     transform: none !important;
@@ -2113,3 +2098,33 @@ td .table-actions .btn { white-space: nowrap; }
 .report-table td small { display: block; color: var(--muted); }
 .report-table tfoot th { color: var(--text); }
 @media print { .report-bar, .report-actions, .table-pages, .top-actions { display: none; } .tablewrap { max-height: none; overflow: visible; } .report-table { font-size: 10px; } }
+
+/* ---- Changing tabs ---- */
+/* The menu stays in place while the page scrolls and while tabs change. */
+@media (min-width: 901px) { .side { position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; scrollbar-width: none; } }
+.app-loading { animation: loading-show 300ms ease 250ms both; }
+@keyframes loading-show { from { opacity: 0; } }
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  /* The old page fades out first, so two titles are never seen on top of each other. */
+  @view-transition { navigation: auto; }
+  .side { view-transition-name: sidebar; }
+  ::view-transition { background: var(--bg); }
+  ::view-transition-old(root) { animation: page-leave 110ms ease-in both; }
+  ::view-transition-new(root) { animation: page-show 200ms ease-out 100ms both; }
+  ::view-transition-old(sidebar) { display: none; }
+  ::view-transition-new(sidebar) { animation: none; }
+  ::view-transition-group(nav-pill), ::view-transition-group(nav-bar) { animation-duration: 380ms; animation-timing-function: cubic-bezier(.3,1.25,.5,1); }
+
+  /* Then the content slides in, block by block: from below for a tab further down the menu, from above for one further up.
+     app.js sets these classes only when a tab opens, so filters and buttons do not start the animation again. */
+  .page-enter main > :not(.top, .grid, .dialog), .page-enter main > .grid > * { animation: content-enter 460ms cubic-bezier(.2,.8,.2,1) 80ms both; }
+  .page-enter main > :nth-child(3), .page-enter main > .grid > :nth-child(2) { animation-delay: 140ms; }
+  .page-enter main > :nth-child(4), .page-enter main > .grid > :nth-child(3) { animation-delay: 200ms; }
+  .page-enter main > :nth-child(n+5), .page-enter main > .grid > :nth-child(n+4) { animation-delay: 260ms; }
+  .section-enter .transaction-tabs ~ *, .section-enter .report-bar ~ * { animation: section-enter 320ms cubic-bezier(.2,.8,.2,1) both; }
+}
+@keyframes page-leave { to { opacity: 0; } }
+@keyframes page-show { from { opacity: 0; } }
+@keyframes content-enter { from { opacity: 0; transform: translateY(var(--enter-from, 14px)); } }
+@keyframes section-enter { from { opacity: 0; transform: translateX(18px); } }
