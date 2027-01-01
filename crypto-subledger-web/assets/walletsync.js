@@ -2,10 +2,10 @@
 // Pure functions plus a fetch loop that takes an injected fetchJson, so the
 // whole engine runs in Node tests without a network or a browser.
 (function (root, factory) {
-  const walletSync = factory();
+  const walletSync = factory(typeof module === 'object' && module.exports ? require('./tokenlist.js') : root.TokenList);
   if (typeof module === 'object' && module.exports) module.exports = walletSync;
   else root.WalletSync = walletSync;
-})(typeof globalThis === 'object' ? globalThis : this, function () {
+})(typeof globalThis === 'object' ? globalThis : this, function (TokenList) {
   'use strict';
 
   const NETWORKS = [
@@ -267,7 +267,7 @@
   // ---- Asset identity and exact amounts -------------------------------------
   // Anyone can create a token called "ETH", so a symbol alone never identifies a token. The network coin and
   // the official contracts above keep their plain ticker; every other token is its chain and contract.
-  const assetNames = new Map();
+  const assetNames = new Map(), listedIds = new Set();
   const PRICED_AS = { 'USDC.E': 'USDC', USDBC: 'USDC' };
 
   function chainOf(tx) {
@@ -277,15 +277,24 @@
     const listed = Object.entries(KNOWN_TOKENS[Number(chainId)] || {}).filter(([, list]) => list.includes(contract));
     return (listed.find(([, list]) => list[0] === contract) || listed[0] || [''])[0];
   }
+  function mintOf(tx) {
+    return String(tx.tokenMint || '').trim() || (String(tx.asset || '').match(/^\s*SPL:(\S+)/i) || [])[1] || '';
+  }
+  // A coin traded on Binance has one name on every network. Any other token stays apart by network and contract.
   function assetId(tx) {
-    const symbol = String(tx.asset || '').trim().toUpperCase(), contract = lower(tx.tokenContract);
-    if (!contract) return symbol;
-    const chain = chainOf(tx), official = tx.nft ? '' : officialSymbol(chain, contract);
+    const symbol = String(tx.asset || '').trim().toUpperCase(), contract = lower(tx.tokenContract), mint = contract ? '' : mintOf(tx);
+    if (!contract && !mint) return symbol;
+    const chain = mint ? 'solana' : chainOf(tx), official = tx.nft || mint ? '' : officialSymbol(chain, contract);
     if (official) return official;
-    const id = `${chain}:${contract}${tx.nft ? `#${tx.tokenId ?? ''}` : ''}`;
-    if (!assetNames.has(id)) assetNames.set(id, symbol);
+    const listed = tx.nft ? null : TokenList.find(chain, mint || contract);
+    if (listed?.ticker) return listed.ticker;
+    const id = mint ? `SPL:${mint.toUpperCase()}` : `${chain}:${contract}${tx.nft ? `#${tx.tokenId ?? ''}` : ''}`;
+    if (listed) listedIds.add(id);
+    if (listed || !assetNames.has(id)) assetNames.set(id, listed?.symbol || (/^SPL:/.test(symbol) ? 'Unknown token' : symbol));
     return id;
   }
+  // False for a token that is neither a coin, nor an official contract, nor in the token directory.
+  const isListedId = id => !assetNames.has(id) || listedIds.has(id);
   // What the user reads: "ETH", or "ETH (0x1234…abcd)" for a token that only borrows the symbol.
   function assetLabel(id) {
     if (!assetNames.has(id)) return id;
@@ -296,12 +305,12 @@
   // "HYPER" is not the HYPER on Binance. Unlisted contracts give '' unless the user mapped the contract in Pricing.
   function priceTicker(id, mappings = {}) {
     if (!assetNames.has(id)) return PRICED_AS[id] || id;
-    return id.includes('#') ? '' : mappings[id.slice(id.indexOf(':') + 1).toUpperCase()] || '';
+    return id.includes('#') ? '' : mappings[id] || mappings[id.slice(id.indexOf(':') + 1).toUpperCase()] || '';
   }
   // The name two records of one transaction must share to be the same coin, e.g. an exchange record without a contract.
   function transferName(id) {
     const symbol = assetNames.get(id);
-    return !symbol || id.includes('#') || knownContractsFor(id.slice(0, id.indexOf(':')), symbol) ? id : symbol;
+    return !symbol || id.includes('#') || knownContractsFor(id.slice(0, id.indexOf(':')), symbol) || (!listedIds.has(id) && copiedCoin(symbol)) ? id : symbol;
   }
 
   // Amounts are added up as whole numbers with 36 decimal places, never as floating-point numbers.
@@ -570,7 +579,7 @@
         // Zero-value transfer: an address-poisoning attempt. Keep who planted which look-alike address.
         if (poisoning.length < 1000) {
           const when = dateParts(row.timeStamp);
-          poisoning.push({ hash, date: when.date, time: when.time, contract, symbol: symbolRaw || symbol, from, to, counterparty: outgoing ? to : from, direction: outgoing ? 'out' : 'in', official: isOfficialContract(network.chainId, contract) });
+          poisoning.push({ hash, date: when.date, time: when.time, contract, symbol: symbolRaw || symbol, from, to, counterparty: outgoing ? to : from, direction: outgoing ? 'out' : 'in', official: isKnownToken(network.chainId, contract) });
         }
         return;
       }
@@ -834,6 +843,39 @@
     return Object.values(table).some(list => list.includes(lower(contract)));
   }
 
+  // Official, or in the token directory.
+  function isKnownToken(chainId, contract) {
+    return isOfficialContract(chainId, contract) || Boolean(TokenList.find(chainId, contract));
+  }
+
+  // The coin that a token outside the directory pretends to be. Short names are shared by many honest tokens, and
+  // real coins have bridged versions no list knows. So it must use the symbol of one of the 100 largest coins, or
+  // the symbol and name of a large coin whose real contract on this network is known.
+  const plainName = text => String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  function copiedCoin(symbol, name = '', chainId = 0) {
+    return TokenList.coinsNamed(symbol).find(coin => (coin.rank <= 100 && coin.symbol.length > 2) || (plainName(name) && plainName(name) === plainName(coin.name) && plainName(name) !== plainName(symbol) && TokenList.hasSymbol(chainId, symbol))) || null;
+  }
+  // Letters of other alphabets that look like Latin ones, as used in "U\u0405D\u0422".
+  const LOOKALIKES = { '\u0410': 'A', '\u0412': 'B', '\u0415': 'E', '\u041a': 'K', '\u041c': 'M', '\u041d': 'H', '\u041e': 'O', '\u0420': 'P', '\u0421': 'C', '\u0422': 'T', '\u0425': 'X', '\u0405': 'S', '\u0406': 'I', '\u0408': 'J', '\u0391': 'A', '\u0392': 'B', '\u0395': 'E', '\u0396': 'Z', '\u0397': 'H', '\u0399': 'I', '\u039a': 'K', '\u039c': 'M', '\u039d': 'N', '\u039f': 'O', '\u03a1': 'P', '\u03a4': 'T', '\u03a5': 'Y', '\u03a7': 'X', '\u216e': 'D', '\ua4f4': 'U', '\ua4e2': 'S', '\ua4d3': 'D', '\ua4da': 'C' };
+  const plainSymbol = text => [...String(text || '').normalize('NFKC').toUpperCase()].map(letter => LOOKALIKES[letter] || letter).join('').replace(/[^A-Z0-9]/g, '');
+
+  // What is wrong with the name of a token that is not in the directory.
+  function nameSignals(chainId, symbolText, name) {
+    const signals = [], text = `${symbolText} ${name}`, symbol = String(symbolText).toUpperCase(), on = networkByChain(chainId)?.name;
+    if (URL_PATTERN.test(text)) signals.push('Name or symbol contains a website or link');
+    if (BAIT_PATTERN.test(text)) signals.push('Name uses bait words such as "claim", "reward" or "visit"');
+    if (NON_ASCII.test(text)) {
+      const meant = TokenList.coinsNamed(plainSymbol(symbolText)).find(coin => coin.rank <= 100);
+      signals.push(`Uses look-alike or hidden characters to imitate ${meant && NON_ASCII.test(symbolText) ? meant.symbol : 'a real token'}`);
+    }
+    if (knownContractsFor(chainId, symbol)) signals.push(`Uses the ${symbol} symbol but is not the official ${symbol} contract${on ? ` on ${on}` : ''}`);
+    else {
+      const coin = copiedCoin(symbol, name, chainId);
+      if (coin) signals.push(`Copies ${coin.name} (${coin.symbol}), but this contract is not ${coin.symbol}${on ? ` on ${on}` : ' on any network'}`);
+    }
+    return signals;
+  }
+
   // Hashes of transactions this wallet itself signed (it paid the gas).
   function walletSentHashes(transactions, address, chainId) {
     const network = networkByChain(chainId);
@@ -875,19 +917,17 @@
     }
     const results = [];
     for (const token of tokens.values()) {
-      if (trusted.has(token.contract) || isOfficialContract(chainId, token.contract)) continue;
+      if (trusted.has(token.contract) || (!token.nft && isKnownToken(chainId, token.contract))) continue;
       token.spoofed = token.spoofedIds.length;
-      const strong = [], weak = [];
+      const weak = [], strong = nameSignals(chainId, token.symbol, token.name);
       const text = `${token.symbol} ${token.name}`;
-      const symbol = token.symbol.toUpperCase();
-      if (URL_PATTERN.test(text)) strong.push('Name or symbol contains a website or link');
-      if (BAIT_PATTERN.test(text)) strong.push('Name uses bait words such as "claim", "reward" or "visit"');
-      if (NON_ASCII.test(token.symbol) || NON_ASCII.test(token.name)) strong.push('Uses look-alike or hidden characters to imitate a real token');
-      const official = knownContractsFor(chainId, symbol);
-      if (official) strong.push(`Uses the ${symbol} symbol but is not the official ${symbol} contract on ${network.name}`);
       const looksFake = strong.length > 0;
       if (token.spoofed && sentHashes.size) strong.push(`${token.spoofed} fake "sent" transfer${token.spoofed === 1 ? '' : 's'} in transactions this wallet never signed (address poisoning)`);
-      if (!official && token.incoming && !token.outgoing && !token.nft && !token.records.some(priced)) weak.push('Only ever received, never sent, and has no market price');
+      if (!strong.length && token.incoming && !token.outgoing && !token.nft && !token.records.some(priced)) {
+        weak.push('Not in the token directory, only ever received, and has no market price');
+        const same = TokenList.coinsNamed(token.symbol)[0];
+        if (same) weak.push(`Has the symbol of ${same.name}, but no list knows this contract as that coin`);
+      }
       if (token.nft && token.incoming && !token.outgoing && (URL_PATTERN.test(text) || BAIT_PATTERN.test(text))) strong.push('Unsolicited NFT with a link or bait name');
       if (!strong.length && !weak.length) continue;
       // Left out of every total without asking, unless the wallet itself ever used the token. Unsigned sends alone
@@ -911,6 +951,18 @@
       if (tx.tokenContract) wallets.get(key).tokens = true;
     }
     const fakes = new Set();
+    // Rows of a file that gives the token's contract but not its network: only the name can be judged, and never
+    // against a token that was also sent or sold.
+    const unplaced = new Map(), trustedUnplaced = new Set(trusted.filter(item => !Number(item.chainId)).map(item => lower(item.contract)));
+    for (const tx of transactions) {
+      const contract = lower(tx.tokenContract);
+      if (!contract || chainOf(tx) || trustedUnplaced.has(contract)) continue;
+      if (!unplaced.has(contract)) unplaced.set(contract, []);
+      unplaced.get(contract).push(tx);
+    }
+    for (const rows of unplaced.values()) {
+      if (rows.every(tx => lower(tx.type) === 'deposit') && rows.some(tx => nameSignals(0, tx.tokenSymbolRaw || tx.asset, tx.tokenName || '').length)) rows.forEach(tx => fakes.add(tx));
+    }
     for (const { chain, address, rows, tokens } of wallets.values()) {
       if (!tokens) continue;
       const trustedContracts = trusted.filter(item => Number(item.chainId) === chain).map(item => item.contract);
@@ -1075,10 +1127,10 @@
   return {
     NETWORKS, KNOWN_TOKENS, DATASETS,
     networkByChain, parseAddressInput, toDecimalString, friendlyError,
-    assetId, assetLabel, priceTicker, transferName, toUnits, unitsText, qtyUnits, feeUnits, likelyFakeRecords,
+    assetId, assetLabel, isListedId, priceTicker, transferName, toUnits, unitsText, qtyUnits, feeUnits, likelyFakeRecords,
     callEtherscan, fetchDataset, fetchHistory, normalizeHistory,
     softwareBalances, compareBalances, diagnose, projectAfterFixes, residualCauses,
-    fakeTokenCandidates, isOfficialContract, walletSentHashes, assetKey, belongsToWallet,
+    fakeTokenCandidates, isOfficialContract, isKnownToken, nameSignals, walletSentHashes, assetKey, belongsToWallet,
     CSV_KINDS, parseExplorerCsv, detectExplorerCsv, decimalToUnits, unitsToBase, guessCsvWallet, csvDatasets, movementKey,
     walletFromFileName, csvFileWallet
   };

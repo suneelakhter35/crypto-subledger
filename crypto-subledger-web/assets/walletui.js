@@ -199,7 +199,7 @@ function walletDetail(choice){
   <div id="walletActivityTable"></div></section>`);
   const field=name=>document.getElementById(name),selection=labelSelection('walletActivityTable'),update=()=>{
     const words=field('walletSearch').value.trim().toLowerCase(),asset=field('walletAsset').value,type=field('walletType').value,from=field('walletFrom').value,to=field('walletTo').value;
-    const rows=all.filter(tx=>(!field('walletUnlabelled').checked||TxFlows.needsLabel(tx))&&(!words||[tx.asset,tx.type,tx.date,tx.txHash,tx.from,tx.to,tx.notes].join(' ').toLowerCase().includes(words))&&(!asset||WalletSync.assetId(tx)===asset)&&(!type||tx.type===type)&&(!from||String(tx.date||'')>=from)&&(!to||String(tx.date||'')<=to)).sort((a,b)=>String(b.time||b.date).localeCompare(String(a.time||a.date)));
+    const rows=all.filter(tx=>(!field('walletUnlabelled').checked||TxFlows.needsLabel(tx))&&(!words||[tx.asset,WalletSync.assetLabel(WalletSync.assetId(tx)),tx.type,tx.date,tx.txHash,tx.from,tx.to,tx.notes].join(' ').toLowerCase().includes(words))&&(!asset||WalletSync.assetId(tx)===asset)&&(!type||tx.type===type)&&(!from||String(tx.date||'')>=from)&&(!to||String(tx.date||'')<=to)).sort((a,b)=>String(b.time||b.date).localeCompare(String(a.time||a.date)));
     pagedTable(field('walletActivityTable'),rows,{key:JSON.stringify([choice.key,field('walletUnlabelled').checked,words,asset,type,from,to]),onDraw:()=>selection.show(rows)});
     showFlowBar({name:choice.name,rows:all,from,to,asset,sync,refresh:update});
     field('walletActivitySummary').textContent=`Found ${rows.length.toLocaleString('en-US')} of ${plural(all.length,'transaction')}.`;

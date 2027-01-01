@@ -425,7 +425,7 @@ function calculateTaxResults(transactions,method){
   };
 }
 // Works out again which tokens are left out of the totals. Runs before anything is shown, posted or saved.
-function refreshFakes(){TxFlows.setFakes(WalletSync.likelyFakeRecords(db.transactions,db.trustedTokens||[]))}
+function refreshFakes(){TokenList.setExtra(db.tokenList);TxFlows.setFakes(WalletSync.likelyFakeRecords(db.transactions,db.trustedTokens||[]))}
 function save(){
   refreshFakes();
   WorkspaceStore.save(JSON.stringify(db)).then(()=>document.getElementById('saveError')?.remove(),showSaveError);
@@ -874,7 +874,7 @@ function transactions(){
     const from=document.getElementById('transactionFrom').value;
     const to=document.getElementById('transactionTo').value;
     const results=filteredByTab().filter(tx=>{
-      const haystack=[tx.asset,tx.type,transactionCategory(tx),tx.date,tx.wallet,tx.source].join(' ').toLowerCase();
+      const haystack=[tx.asset,WalletSync.assetLabel(WalletSync.assetId(tx)),tx.type,transactionCategory(tx),tx.date,tx.wallet,tx.source].join(' ').toLowerCase();
       const walletFields=[tx.wallet,tx.from,tx.to].map(value=>String(value||'').trim().toLowerCase());
       return (!query||haystack.includes(query))&&
         (!walletAddress||walletFields.some(value=>value.includes(walletAddress)))&&
@@ -1140,17 +1140,18 @@ function saveBinanceSymbols(){
 function priceFailureText(failures){
   return failures.length?` Could not price ${failures.slice(0,4).join('; ')}${failures.length>4?`; and ${failures.length-4} more`:''}.`:'';
 }
+const noPriceReason=known=>known?'known token, but Binance does not trade it':'unknown contract, so no price was looked up by name';
 async function priceMissingTransactions(transactions,onProgress=()=>{}){
   const missing=transactions.filter(tx=>(borrowedPrice(tx)||!(Number(tx.price)>0))&&!TxFlows.isFake(tx));
   const groups=new Map();
-  const tickerOf=tx=>priceTickerOf(WalletSync.assetId(tx)),unpriceable=new Set();
+  const tickerOf=tx=>priceTickerOf(WalletSync.assetId(tx)),unpriceable=new Map();
   for(const tx of missing){
     const asset=tickerOf(tx);
-    if(!asset){unpriceable.add(WalletSync.assetLabel(WalletSync.assetId(tx)));continue}
+    if(!asset){const id=WalletSync.assetId(tx);unpriceable.set(WalletSync.assetLabel(id),WalletSync.isListedId(id));continue}
     if(!groups.has(asset))groups.set(asset,new Set());
     groups.get(asset).add(tx.date);
   }
-  const prices=new Map(),failures=[...unpriceable].map(label=>`${label}: unknown contract, so no price was looked up by name`);
+  const prices=new Map(),failures=[...unpriceable].map(([label,known])=>`${label}: ${noPriceReason(known)}`);
   let completed=0;
   for(const [asset,dateSet] of groups){
     const dates=[...dateSet];
@@ -1209,7 +1210,7 @@ async function fetchLivePrices(){
     const item=holdings[i];
     status.textContent=`Fetching Binance live prices ${i+1}/${holdings.length} (${item.asset})...`;
     try{
-      const ticker=priceTickerOf(item.id);if(!ticker)throw Error('unknown contract, so no price was looked up by name');
+      const ticker=priceTickerOf(item.id);if(!ticker)throw Error(noPriceReason(WalletSync.isListedId(item.id)));
       const record=await binanceCurrentPrice(ticker,db.settings.currency);
       db.marketPrices[item.id.toUpperCase()]={source:'Binance',symbol:record.symbol,price:record.price,currency:db.settings.currency,lastUpdatedAt:new Date().toISOString()};
       updated++;
@@ -1481,9 +1482,10 @@ function removeFakeTokens(id){
   render();setSyncMessage(`Removed ${candidates.length} fake token${candidates.length===1?'':'s'} (${recordCount} record${recordCount===1?'':'s'}).`,'ok');
 }
 function trustToken(chainId,contract){
-  for(const tx of db.transactions)if(Number(tx.chainId)===Number(chainId)&&String(tx.tokenContract||'').toLowerCase()===contract&&tx.spam){tx.spam=false;tx.reconciled=false;tx.status='Needs review';delete tx.reconciledAt}
+  for(const tx of db.transactions)if(Number(tx.chainId||0)===Number(chainId)&&String(tx.tokenContract||'').toLowerCase()===contract&&tx.spam){tx.spam=false;tx.reconciled=false;tx.status='Needs review';delete tx.reconciledAt}
   if(!db.trustedTokens.some(item=>Number(item.chainId)===Number(chainId)&&item.contract===contract))db.trustedTokens.push({chainId:Number(chainId),contract,trustedAt:new Date().toISOString()});
-  postPendingTransactions(db.transactions.filter(tx=>Number(tx.chainId)===Number(chainId)&&String(tx.tokenContract||'').toLowerCase()===contract));
+  refreshFakes();
+  postPendingTransactions(db.transactions.filter(tx=>Number(tx.chainId||0)===Number(chainId)&&String(tx.tokenContract||'').toLowerCase()===contract));
   save();render();setSyncMessage('Marked as a real token. It will not be flagged again.','ok');
 }
 function restoreHiddenToken(chainId,contract){
@@ -1618,7 +1620,7 @@ function syncStepBalances(sync){
   const software=WalletSync.softwareBalances(db.transactions,sync.address,sync.chainId);
   if(!software.native)software.native={key:'native',asset:network.nativeAsset,contract:'',qty:0};
   const rows=WalletSync.compareBalances(software,storedBalances(sync)).filter(row=>!flagged.has(row.key));
-  const body=rows.map(row=>balanceRowHtml(sync,row,row.contract&&WalletSync.isOfficialContract(sync.chainId,row.contract)?' <span class="tag official-tag">Official</span>':'')).join('');
+  const body=rows.map(row=>balanceRowHtml(sync,row,row.contract?WalletSync.isOfficialContract(sync.chainId,row.contract)?' <span class="tag official-tag">Official</span>':WalletSync.isKnownToken(sync.chainId,row.contract)?' <span class="tag official-tag">Known</span>':' <span class="tag">Not in directory</span>':'')).join('');
   const matched=rows.filter(row=>row.status==='match').length,differences=rows.filter(row=>row.status==='difference').length;
   const unchecked=rows.filter(row=>row.onchain===null);
   const recheck=sync.onchain&&unchecked.length?`<div class="sync-message warn recheck-note"><b>${unchecked.length} token${unchecked.length===1?' has':'s have'} no API balance yet</b> (${unchecked.map(row=>esc(row.asset)).join(', ')}). ${unchecked.some(row=>/Not checked yet/.test(row.error))?'The last check was made by an older version that skipped them. ':''}Enter your Etherscan API key in step 1 and press <b>Check balances</b>.</div>`:'';
@@ -1864,7 +1866,8 @@ async function syncSolanaAddress(address=document.getElementById('solanaAddress'
     for(const tx of mapped){if(addImported(tx))added++;else duplicates++}
     const imported=db.transactions.slice(start);
     postPendingTransactions(imported);markWalletSynced(`solana:${address}`);save();
-    const message=`Solana sync complete: ${added} added, ${duplicates} duplicates skipped from ${signatures.length} confirmed signatures${unavailable?`; ${unavailable} transaction details unavailable from the RPC`:''}. Token mint IDs need review; older history may be unavailable from the provider.`;
+    const unknownMints=new Set(mapped.map(WalletSync.assetId).filter(id=>!WalletSync.isListedId(id))).size;
+    const message=`Solana sync complete: ${added} added, ${duplicates} duplicates skipped from ${signatures.length} confirmed signatures${unavailable?`; ${unavailable} transaction details unavailable from the RPC`:''}. ${unknownMints?`${plural(unknownMints,'token')} not in the token directory: check before you trust ${unknownMints===1?'it':'them'}. `:''}Older history may be unavailable from the provider.`;
     render();
     const nextStatus=document.getElementById(statusId);
     if(nextStatus)nextStatus.textContent=message;
@@ -2321,8 +2324,54 @@ function pricing(){
 }
 function assets(){
   const holdings=dashboardHoldings();
-  const rows=holdings.length?holdings.map(item=>{const price=marketPriceFor(item.id);return `<tr><td><b>${esc(item.asset)}</b></td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${esc(item.sources.join(', ')||'Manual / imported')}</td><td>${price?money(price.price*item.qty):'—'}</td><td><span class="tag">${item.activity} activity records</span></td></tr>`}).join(''):'<tr><td colspan="5" class="empty-state">No estimated balances from the current transaction history.</td></tr>';
-  shell('Assets',`<section class="card"><div class="section-heading"><div><span class="section-eyebrow">PORTFOLIO ASSETS</span><h2>Holdings overview</h2><p class="small">Net units estimated from recorded inflows and outflows.</p></div><a class="subtle-link" href="pricing.html">Manage prices →</a></div><div class="tablewrap"><table><thead><tr><th>ASSET</th><th>EST. QUANTITY</th><th>SOURCE</th><th>CURRENT VALUE (${esc(db.settings.currency)})</th><th>ACTIVITY</th></tr></thead><tbody>${rows}</tbody></table></div><p class="chart-footnote">Current values use the last fetched Binance price. Transfers and unpriced history can make balances incomplete.</p></section>`);
+  const rows=holdings.length?holdings.map(item=>{const price=marketPriceFor(item.id);return `<tr><td><b>${esc(item.asset)}</b>${WalletSync.isListedId(item.id)?'':' <span class="tag pending" title="Its contract is not in the token directory. Check it before you trust it.">Not in directory</span>'}</td><td>${quantity(item.qty)} ${esc(item.asset)}</td><td>${esc(item.sources.join(', ')||'Manual / imported')}</td><td>${price?money(price.price*item.qty):'—'}</td><td><span class="tag">${item.activity} activity records</span></td></tr>`}).join(''):'<tr><td colspan="5" class="empty-state">No estimated balances from the current transaction history.</td></tr>';
+  shell('Assets',`<section class="card"><div class="section-heading"><div><span class="section-eyebrow">PORTFOLIO ASSETS</span><h2>Holdings overview</h2><p class="small">Net units estimated from recorded inflows and outflows.</p></div><a class="subtle-link" href="pricing.html">Manage prices →</a></div><div class="tablewrap"><table><thead><tr><th>ASSET</th><th>EST. QUANTITY</th><th>SOURCE</th><th>CURRENT VALUE (${esc(db.settings.currency)})</th><th>ACTIVITY</th></tr></thead><tbody>${rows}</tbody></table></div><p class="chart-footnote">Current values use the last fetched Binance price. Transfers and unpriced history can make balances incomplete.</p></section>${tokenDirectoryHtml()}`);
+  document.getElementById('tokenCheckForm').onsubmit=event=>{event.preventDefault();checkToken(document.getElementById('tokenCheck').value)};
+}
+/* ---------- Token directory (Assets page) ---------- */
+const tokenNetworkName=chain=>chain==='solana'?'Solana':WalletSync.networkByChain(chain)?.name||'Network not given';
+function tokenDirectoryHtml(){
+  const fakes=new Map();
+  for(const tx of db.transactions){
+    if(!tx.tokenContract||tx.nft||!TxFlows.isFake(tx))continue;
+    const contract=String(tx.tokenContract).toLowerCase(),chain=Number(tx.chainId||0),key=`${chain}:${contract}`;
+    if(!fakes.has(key))fakes.set(key,{chain,contract,symbol:tx.tokenSymbolRaw||tx.asset,reasons:WalletSync.nameSignals(chain,tx.tokenSymbolRaw||tx.asset,tx.tokenName||''),count:0});
+    fakes.get(key).count++;
+  }
+  const fakeRows=[...fakes.values()].map(item=>`<tr><td><b>${esc(item.symbol)}</b><small class="sync-meta" title="${esc(item.contract)}">${esc(shortAddress(item.contract))}</small></td><td>${esc(tokenNetworkName(item.chain))}</td><td>${esc(item.reasons.join('. ')||'Confirmed by you, or sent in transactions your wallet never signed')}</td><td>${item.count}</td><td><button type="button" class="link" onclick="trustToken(${item.chain},'${esc(item.contract)}')">Not fake</button></td></tr>`).join('');
+  return `<section class="card section"><div class="section-heading"><div><h2>Token directory</h2><p class="small">Knows ${TokenList.count().toLocaleString('en-US')} token contracts on ${Object.keys(TokenList.SOURCES).length} networks and the 2,000 largest coins. Lists by CoinGecko and Uniswap, ${esc(TokenList.date())}.</p></div><button type="button" class="btn alt" id="updateTokens" onclick="updateTokenList()">Update list</button></div>
+  <form id="tokenCheckForm" class="row"><input id="tokenCheck" autocomplete="off" spellcheck="false" aria-label="Coin symbol or contract address" placeholder="Check a coin or contract, e.g. LINK or 0x…"><button class="btn" type="submit">Check</button></form><div id="tokenCheckResult" class="small" aria-live="polite"></div>
+  ${fakes.size?`<details class="cause-card"><summary><span><b>Left out as fake</b> <span class="tag">${fakes.size}</span></span><small>Not counted in any total. Press Not fake if one is real.</small></summary><div class="tablewrap"><table><thead><tr><th>TOKEN</th><th>NETWORK</th><th>WHY</th><th>RECORDS</th><th></th></tr></thead><tbody>${fakeRows}</tbody></table></div></details>`:''}</section>`;
+}
+function checkToken(text){
+  const result=document.getElementById('tokenCheckResult'),{coins,tokens}=TokenList.search(text),words=String(text||'').trim();
+  if(!words){result.textContent='';return}
+  const isContract=/^(0x[0-9a-f]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/i.test(words);
+  const official=!isContract?[]:evmNetworks.filter(network=>WalletSync.isOfficialContract(network.chainId,words)&&!tokens.some(item=>Number(item.chain)===network.chainId)).map(network=>({chain:network.chainId,contract:words.toLowerCase(),symbol:WalletSync.assetId({tokenContract:words,chainId:network.chainId}),ticker:''}));
+  const all=[...official,...tokens];
+  if(!coins.length&&!all.length){result.innerHTML=`<p class="sync-message warn">${isContract?'This contract is <b>not in the directory</b>. It may be new, or fake. Check it on the block explorer before you trust it.':`No coin called <b>${esc(words)}</b> is in the directory.`}</p>`;return}
+  const rows=all.slice(0,30).map(item=>`<tr><td><b>${esc(item.symbol)}</b></td><td>${esc(tokenNetworkName(item.chain))}</td><td><code>${esc(item.contract)}</code></td><td>${item.ticker?`Priced as ${esc(item.ticker)}`:'—'}</td></tr>`).join('');
+  result.innerHTML=`${coins.length?`<p>${coins.map(coin=>`<b>${esc(coin.name)}</b> (${esc(coin.symbol)}), number ${coin.rank} by size${coin.traded?', priced by Binance':''}`).join('; ')}.</p>`:''}${rows?`<p>${isContract?'Known contract':`${plural(all.length,'known contract')}. Any other contract with this symbol is a different token`}:</p><div class="tablewrap"><table><thead><tr><th>TOKEN</th><th>NETWORK</th><th>CONTRACT</th><th>PRICE</th></tr></thead><tbody>${rows}</tbody></table></div>${all.length>30?`<p>Showing 30 of ${all.length}.</p>`:''}`:''}`;
+}
+// Downloads the public lists as they are. Nothing about the wallets or tokens in the books is sent.
+async function updateTokenList(){
+  const result=document.getElementById('tokenCheckResult'),button=document.getElementById('updateTokens');
+  button.disabled=true;result.textContent='Downloading the latest token lists…';
+  try{
+    let date='';const before=TokenList.count();
+    const chains=Object.fromEntries(await Promise.all(Object.entries(TokenList.SOURCES).map(async([chain,name])=>{
+      const response=await fetch(`https://tokens.coingecko.com/${name}/all.json`);
+      if(!response.ok)throw Error(`CoinGecko answered HTTP ${response.status}`);
+      const list=await response.json();
+      if(!Array.isArray(list.tokens)||!list.tokens.length)throw Error('CoinGecko sent an empty list');
+      date=String(list.timestamp||'').slice(0,10);
+      return[chain,TokenList.additions(chain,list.tokens)];
+    })));
+    db.tokenList={date:date||todayUtc(),chains};
+    save();
+    const added=TokenList.count()-before;render();
+    document.getElementById('tokenCheckResult').textContent=`Token list updated. ${added>0?`${plural(added,'new token')} added.`:'No new tokens.'}`;
+  }catch(error){result.textContent=`The list could not be updated: ${error.message}. The list you have keeps working.`;button.disabled=false}
 }
 function categories(){
   const descriptions={
