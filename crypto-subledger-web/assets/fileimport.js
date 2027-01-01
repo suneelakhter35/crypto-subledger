@@ -1,9 +1,9 @@
 // Reads exchange and hand-made CSV files into transactions. No DOM and no storage here,
 // so everything can be tested with node.
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.FileImport = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./tokenlist.js'));
+  else root.FileImport = factory(root.TokenList);
+})(typeof self !== 'undefined' ? self : this, function (TokenList) {
   'use strict';
 
   const FIAT = ['USD', 'EUR', 'GBP', 'AUD', 'CAD', 'PKR', 'JPY', 'CHF', 'INR', 'AED', 'SGD', 'HKD', 'TRY', 'BRL', 'NZD'];
@@ -21,7 +21,8 @@
   const FIELDS = [
     { id: 'date', label: 'Date (UTC)', required: true, names: ['dateutc', 'datetimeutc', 'timestamp', 'utctime', 'timeutc', 'time', 'datetime', 'date', 'createdat', 'createtime', 'transactiondate', 'completedat', 'tradetime', 'dategmt'] },
     { id: 'type', label: 'Type', names: ['transactiontype', 'operation', 'type', 'side', 'direction', 'action', 'category'] },
-    { id: 'asset', label: 'Coin', names: ['coin', 'asset', 'token', 'cryptocurrency', 'cryptoasset', 'currency', 'ticker', 'symbol'] },
+    { id: 'asset', label: 'Coin', names: ['coin', 'asset', 'token', 'cryptocurrency', 'cryptoasset', 'currency', 'ticker', 'symbol', 'tokensymbol'] },
+    { id: 'contract', label: 'Token contract or mint', names: ['tokencontractaddress', 'tokencontract', 'contractaddress', 'tokenaddress', 'mintaddress', 'mint', 'contract'] },
     { id: 'pair', label: 'Trading pair (if there is no coin)', names: ['pair', 'market', 'tradingpair', 'spotpairs', 'contracts'] },
     { id: 'qty', label: 'Amount', required: true, names: ['quantitytransacted', 'executed', 'executedqty', 'filledqty', 'filledquantity', 'quantity', 'qty', 'amount', 'change', 'vol', 'volume', 'size'] },
     { id: 'price', label: 'Price per coin', names: ['priceattransaction', 'spotpriceattransaction', 'unitprice', 'price', 'filledprice', 'avgprice', 'averageprice', 'rate'] },
@@ -257,6 +258,13 @@
       const notes = [typeText && typeText.toLowerCase() !== type.toLowerCase() ? typeText : '', at(row, 'note'), unit > 0 && !priced ? `price in ${quote} was not used` : ''].filter(Boolean).join('; ');
       const record = { date: when.date, time: when.time, asset, type, qty, price: priced ? unit : 0, priceCurrency: currency, fee: 0, from: at(row, 'from'), to: at(row, 'to'), txHash: at(row, 'hash'), notes };
       if (priced) record.priceSource = 'Imported file';
+      // The contract says which token this is, whatever the file calls it.
+      const contract = at(row, 'contract');
+      if (/^0x[0-9a-f]{40}$/i.test(contract) && !/^0x0{40}$/.test(contract)) {
+        record.tokenContract = contract.toLowerCase();
+        const chain = Object.keys(TokenList.SOURCES).find(id => id !== 'solana' && TokenList.find(id, contract));
+        if (chain) record.chainId = Number(chain);
+      } else if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(contract)) record.tokenMint = contract;
 
       const fee = Math.abs(number(at(row, 'fee')));
       let quoteFee = 0;
