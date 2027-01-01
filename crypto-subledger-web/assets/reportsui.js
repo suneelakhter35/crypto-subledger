@@ -44,8 +44,9 @@ function reportTrialBalance(){
   const ledger=new Map(db.accounts.map(account=>[String(account[0]),{code:String(account[0]),name:String(account[1]),type:String(account[2]),debit:0,credit:0}]));
   let postedCount=0;
   for(const entry of db.journalEntries||[]){
-    if(entry.status==='Posted'){
-      postedCount++;
+    // A reversed entry and its reversal cancel out, so both belong in the balance.
+    if(['Posted','Reversed'].includes(entry.status)){
+      if(entry.status==='Posted'&&!entry.isReversal)postedCount++;
       for(const line of entry.lines||[]){
         const account=ledger.get(String(line.accountCode))||{code:String(line.accountCode),name:String(line.accountName||'Unlisted account'),type:'Other',debit:0,credit:0};
         account.debit+=(Number(line.debit)||0)*100;
@@ -219,11 +220,11 @@ function ledgerReport(){
   const rewards=real.filter(tx=>tx.type==='Reward').reduce((sum,tx)=>sum+(transactionPrice(tx)||0),0),fees=real.filter(tx=>Number(tx.fee)>0).reduce((sum,tx)=>sum+(transactionFeeValue(tx)||0),0);
   return{
     about:'Trial balance of the posted journal entries, for the whole workspace and all dates.',noDates:true,noScope:true,
-    facts:[['Trial balance',trial.postedCount?trial.balanced?'Balanced':'Out of balance':'No postings'],['Income received',money(rewards)],['Fees',money(fees)],['Realized gain / loss',`${money(tax.totalGain)}${tax.completeCount<tax.sales.length?' (partial)':''}`,reportTone(tax.totalGain)]],
+    facts:[['Trial balance',trial.postedCount?trial.balanced?'Balanced':'Out of balance':'No postings'],['Income received',money(rewards)],['Fees',money(fees)],['Realized gain / loss',`${money(tax.realizedGain)}${tax.completeCount<tax.sales.length||tax.gasOpen?' (partial)':''}`,reportTone(tax.realizedGain)]],
     columns:['CODE','ACCOUNT','TYPE','#DEBIT BALANCE','#CREDIT BALANCE'],rows:trial.rows,
     cells:account=>[esc(account.code),esc(account.name),esc(account.type),money(account.debitBalance),money(account.creditBalance)],
     foot:['Total','','',money(trial.debit),money(trial.credit)],empty:'No journal entries have been posted yet.',
-    notes:tax.sales.length>tax.completeCount?[`${plural(tax.sales.length-tax.completeCount,'sale')} cannot be calculated yet and ${tax.sales.length-tax.completeCount===1?'is':'are'} not in the gain.`]:[],
+    notes:[tax.gasOpen?`${plural(tax.gasOpen,'gas fee')} ${tax.gasOpen===1?'is':'are'} not in the gain: the cost or price of the coins is not known yet.`:'',...tax.sales.length>tax.completeCount?[`${plural(tax.sales.length-tax.completeCount,'sale')} cannot be calculated yet and ${tax.sales.length-tax.completeCount===1?'is':'are'} not in the gain.`]:[]],
     csv:{headers:['Account code','Account name','Account type','Debit balance','Credit balance','Currency'],rows:()=>trial.rows.map(account=>[account.code,account.name,account.type,moneyRound(account.debitBalance),moneyRound(account.creditBalance),db.settings.currency])}
   };
 }

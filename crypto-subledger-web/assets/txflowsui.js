@@ -30,10 +30,10 @@ function applyLabel(rows,id){
     if(change.label)tx.label=change.label;else delete tx.label;
   }
   if(changed.length){
-    // A new Buy or income label can complete the cost of sales that were waiting for it.
+    // A new Buy or income label can complete the cost of sales and gas that were waiting for it.
     const assets=new Set(changed.map(([tx])=>WalletSync.assetId(tx))),touched=new Set(changed.map(([tx])=>tx));
-    const tax=calculateTaxResults(db.transactions,db.settings.method,{cashFeesOnly:true});
-    for(const tx of db.transactions)if(touched.has(tx)||(tx.type==='Sell'&&assets.has(WalletSync.assetId(tx))&&!activeJournalEntry(tx.id)))postTransaction(tx,tax);
+    const waiting=tx=>usesCoinCost(tx)&&!isPosted(tx)&&(assets.has(WalletSync.assetId(tx))||assets.has(cryptoFeeAsset(tx)));
+    postPendingTransactions(db.transactions.filter(tx=>touched.has(tx)||waiting(tx)));
     save();
   }
   return{changed:changed.length,skipped,same:rows.length-changed.length-skipped};
@@ -174,6 +174,7 @@ async function updateFlowPrices(){
       try{const record=await binanceCurrentPrice(ticker,db.settings.currency);db.marketPrices[asset.toUpperCase()]={source:'Binance',symbol:record.symbol,price:record.price,currency:db.settings.currency,lastUpdatedAt:new Date().toISOString()}}
       catch(error){failures.push(`${label}: ${error.message}`)}
     }
+    postPendingTransactions(db.transactions.filter(tx=>usesCoinCost(tx)&&!isPosted(tx)));
     save();
     flowView.refresh?.();if(document.getElementById('gainLossBody'))renderGainLoss();
     status(`Prices updated.${priceFailureText([...new Set(failures)])}`);
@@ -188,12 +189,15 @@ function gainLossFigures(view=flowView){
   const result=calculateTaxResults(db.transactions,gainMethod()),rows=new Set(view.rows);
   const inPeriod=tx=>rows.has(tx)&&!TxFlows.isFake(tx)&&(!view.asset||WalletSync.assetId(tx)===view.asset)&&(!view.from||String(tx.date||'')>=view.from)&&(!view.to||String(tx.date||'')<=view.to);
   const sales=result.sales.filter(sale=>inPeriod(sale.tx)),done=sales.filter(sale=>sale.complete),period=view.rows.filter(inPeriod);
+  const gas=result.gas.filter(item=>rows.has(item.tx)&&(!view.asset||item.assetId===view.asset)&&(!view.from||String(item.tx.date||'')>=view.from)&&(!view.to||String(item.tx.date||'')<=view.to)),gasDone=gas.filter(item=>item.complete);
   const income=new Map(),sum=(list,pick)=>list.reduce((total,item)=>total+pick(item),0);let incomeUnpriced=0;
   for(const label of TxFlows.LABELS)if(label.type==='Reward')income.set(label.name,0);
   for(const tx of period)if(tx.type==='Reward'){const value=transactionPrice(tx),name=TxFlows.labelOf(tx).name;if(value===null)incomeUnpriced++;else income.set(name,income.get(name)+value)}
-  return{supported:result.supported,sales,done,income,incomeUnpriced,incomeTotal:sum([...income.values()],value=>value),
-    gain:sum(done,sale=>sale.gain),gains:sum(done.filter(sale=>sale.gain>0),sale=>sale.gain),losses:sum(done.filter(sale=>sale.gain<0),sale=>sale.gain),
+  const gasGain=sum(gasDone,item=>item.gain);
+  return{supported:result.supported,sales,done,gasCount:gasDone.length,gasOpen:gas.length-gasDone.length,gasGain,gasCost:sum(gasDone,item=>item.costBasis),income,incomeUnpriced,incomeTotal:sum([...income.values()],value=>value),
+    gain:sum(done,sale=>sale.gain)+gasGain,gains:sum(done.filter(sale=>sale.gain>0),sale=>sale.gain),losses:sum(done.filter(sale=>sale.gain<0),sale=>sale.gain),
     proceeds:sum(done,sale=>sale.netProceeds),cost:sum(done,sale=>sale.costBasis),
+    gasRecords:sum(period.filter(tx=>tx.type==='Fee'),tx=>transactionPrice(tx)||0),
     payments:sum(sales.filter(sale=>TxFlows.labelOf(sale.tx).id==='payment'),sale=>sale.grossProceeds||0),unlabelled:period.filter(TxFlows.needsLabel).length};
 }
 function openGainLoss(){
@@ -205,16 +209,16 @@ function renderGainLoss(){
   const body=document.getElementById('gainLossBody');if(!body)return;
   const figures=gainLossFigures(),summary=flowSummary(),waiting=figures.sales.length-figures.done.length;
   const line=(name,text,tone='')=>`<div class="report"><span>${name}</span><b class="${tone}">${text}</b></div>`,tone=value=>value>0?'positive-amount':value<0?'negative-amount':'';
-  const gain=!figures.supported?'Choose a method':!figures.sales.length?money(0):!figures.done.length?'Not complete yet':`${money(figures.gain)}${waiting?' (partial)':''}`;
+  const gain=!figures.supported?'Choose a method':!figures.sales.length&&!figures.gasCount?money(0):!figures.done.length&&!figures.gasCount?'Not complete yet':`${money(figures.gain)}${waiting?' (partial)':''}`;
   const reason=sale=>sale.grossProceeds===null?'No price for the sale':sale.fee===null?'No price for the fee':'Cost not known for '+quantity(sale.unknownQty)+' '+sale.asset;
   const sales=[...figures.sales].sort((a,b)=>Number(a.complete)-Number(b.complete)||String(b.tx.date).localeCompare(String(a.tx.date))),limit=200;
   body.innerHTML=`<p class="small">${esc(flowView.name)}${flowView.asset?` · ${esc(WalletSync.assetLabel(flowView.asset))}`:''} · ${esc(periodText())} · ${esc(gainMethod())} · calculated ${esc(new Date().toLocaleString())}</p>
   ${figures.unlabelled?`<div class="sync-message error">${plural(figures.unlabelled,'transaction')} ${figures.unlabelled===1?'has':'have'} no label. A sale only counts once it is labelled Sell or Payment, and its cost is only known when the purchase is labelled Buy. <button type="button" class="link" onclick="showUnlabelled()">Label them</button></div>`:''}
-  <section class="gain-card"><h3>Summary</h3>${line('Realized gain / loss',gain,figures.done.length?tone(figures.gain):'')}${line('Opening balance',balanceText(summary.opening))}${line('Closing balance',balanceText(summary.closing))}${line('Total received',money(summary.received))}${line('Total spent',money(summary.spent+summary.fees))}${line('Net cash flow',money(summary.net),tone(summary.net))}
+  <section class="gain-card"><h3>Summary</h3>${line('Realized gain / loss',gain,figures.done.length||figures.gasCount?tone(figures.gain):'')}${line('Opening balance',balanceText(summary.opening))}${line('Closing balance',balanceText(summary.closing))}${line('Total received',money(summary.received))}${line('Total spent',money(summary.spent+summary.fees))}${line('Net cash flow',money(summary.net),tone(summary.net))}
   <p class="small">${flowNotes(summary).map(esc).join(' ')}</p></section>
   <section class="gain-card"><h3>Details</h3>${line('Income',money(figures.incomeTotal))}${[...figures.income].map(([name,value])=>`<div class="report sub"><span>${esc(name)}</span><span>${money(value)}</span></div>`).join('')}${figures.incomeUnpriced?`<p class="small">${plural(figures.incomeUnpriced,'income transaction')} without a price ${figures.incomeUnpriced===1?'is':'are'} left out.</p>`:''}
-  ${line('Realized gain / loss',gain)}<div class="report sub"><span>Gains</span><span>${money(figures.gains)}</span></div><div class="report sub"><span>Losses</span><span>${money(figures.losses)}</span></div><div class="report sub"><span>Sale proceeds, after fees</span><span>${money(figures.proceeds)}</span></div><div class="report sub"><span>Cost of what was sold</span><span>${money(figures.cost)}</span></div>
-  ${line('Spending',money(figures.payments+summary.fees))}<div class="report sub"><span>Payments</span><span>${money(figures.payments)}</span></div><div class="report sub"><span>Fees paid in coins</span><span>${money(summary.fees)}</span></div></section>
+  ${line('Realized gain / loss',gain)}<div class="report sub"><span>Gains on sales</span><span>${money(figures.gains)}</span></div><div class="report sub"><span>Losses on sales</span><span>${money(figures.losses)}</span></div><div class="report sub"><span>Price change of coins paid as gas</span><span>${money(figures.gasGain)}</span></div><div class="report sub"><span>Sale proceeds, after fees</span><span>${money(figures.proceeds)}</span></div><div class="report sub"><span>Cost of what was sold</span><span>${money(figures.cost)}</span></div>${figures.gasCount?`<p class="small">${plural(figures.gasCount,'gas fee')}: the coins cost ${money(figures.gasCost)} and were worth ${money(figures.gasCost+figures.gasGain)} when paid.</p>`:''}${figures.gasOpen?`<p class="small">${plural(figures.gasOpen,'gas fee')} left out: the cost or price of those coins is not known yet. Label the incoming coins first.</p>`:''}
+  ${line('Spending',money(figures.payments+figures.gasRecords+summary.fees))}<div class="report sub"><span>Payments</span><span>${money(figures.payments)}</span></div><div class="report sub"><span>Fees paid in coins</span><span>${money(figures.gasRecords+summary.fees)}</span></div></section>
   <section class="gain-card"><h3>Sales</h3>${waiting?`<p class="small">${plural(waiting,'sale')} cannot be calculated yet and ${waiting===1?'is':'are'} not in the total.</p>`:''}<div class="tablewrap"><table><thead><tr><th>DATE</th><th>COIN</th><th>PROCEEDS</th><th>COST</th><th>GAIN / LOSS</th></tr></thead><tbody>${sales.slice(0,limit).map(sale=>`<tr><td>${esc(sale.tx.date)}</td><td>${quantity(sale.qty)} <b>${esc(sale.asset)}</b></td><td>${sale.netProceeds===null?'—':money(sale.netProceeds)}</td><td>${sale.complete?money(sale.costBasis):'—'}</td><td class="${sale.complete?tone(sale.gain):''}">${sale.complete?money(sale.gain):`<span class="tag pending">${esc(reason(sale))}</span>`}</td></tr>`).join('')||'<tr><td colspan="5" class="empty-state">No transaction in this period is labelled Sell or Payment.</td></tr>'}</tbody></table></div>${sales.length>limit?`<p class="small">Showing ${limit} of ${sales.length.toLocaleString('en-US')}. The totals include all of them.</p>`:''}</section>
   <p class="small">An estimate for your review, not tax advice. ${usesUSTaxProfile()?'The United States setting uses FIFO.':'Change the method on the <a href="tax.html">Crypto Tax</a> page.'} <span id="gainPricesStatus" aria-live="polite"></span></p>
   <div class="flow-actions"><button type="button" class="btn alt" onclick="closeFlowDialog()">Close</button><button type="button" class="btn" id="gainPricesButton" onclick="updateFlowPrices()">Get missing prices</button></div>`;
