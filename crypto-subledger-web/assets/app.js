@@ -116,55 +116,82 @@ function reverseJournalEntries(tx,reason){
   }
   return active.length>0;
 }
+// A movement between wallets stays pending itself, but the gas paid for it is booked. Such an entry does not make the transaction posted.
+function isPosted(tx){const entry=activeJournalEntry(tx.id);return Boolean(entry)&&!entry.gasOnly}
+// A posting that depends on what earlier coins cost.
+function usesCoinCost(tx){return tx.type==='Sell'||tx.type==='Fee'||TxFlows.separateFee(tx)>0}
+// Gas is an expense at its value that day. The coins leave at what they cost; the difference is a realized gain or loss.
+function gasLines(item,value,gain){
+  const cost=moneyRound(value-gain),lines=[];
+  if(value>0)lines.push(journalLine('5000',value,0));
+  if(gain<0)lines.push(journalLine('5100',-gain,0));
+  if(cost>0)lines.push(journalLine('1100',0,cost,item.asset,item.qty));
+  if(gain>0)lines.push(journalLine('4000',0,gain));
+  return lines;
+}
 function postTransaction(tx,taxResults=null){
-  if(activeJournalEntry(tx.id)){tx.accountingStatus=`Posted · ${activeJournalEntry(tx.id).id}`;return true}
+  const active=activeJournalEntry(tx.id);
+  const movement=transactionPrice(tx)===null?'Pending: missing reporting-currency price':'Pending: movement needs wallet/account mapping';
+  if(active){tx.accountingStatus=active.gasOnly?`Gas posted · ${active.id}. ${movement}`:`Posted · ${active.id}`;return !active.gasOnly}
   if(TxFlows.isFake(tx)){tx.accountingStatus='Not posted: fake token';return false}
+  const tax=()=>taxResults||=calculateTaxResults(db.transactions,db.settings.method);
+  const coinFee=usesCoinCost(tx)?tax().fees.get(tx):null;
+  if(!['Buy','Sell','Reward','Fee'].includes(tx.type)){
+    tx.accountingStatus=movement;
+    if(coinFee?.complete&&(coinFee.booked.value||coinFee.booked.gain)){
+      const entry=saveJournalEntry(tx,gasLines(coinFee,coinFee.booked.value,coinFee.booked.gain),`Network fee · ${coinFee.asset}`);
+      if(entry){entry.gasOnly=true;tx.accountingStatus=`Gas posted · ${entry.id}. ${movement}`}
+    }
+    return false;
+  }
   const amount=transactionPrice(tx);
   if(amount===null){tx.accountingStatus='Pending: missing reporting-currency price';return false}
   const gross=moneyRound(amount);
+  let lines=[];
+  if(tx.type==='Fee'){
+    if(!tx.feeAsset&&Number(tx.fee)>0){tx.accountingStatus='Pending: fee transaction needs review';return false}
+    if(!coinFee?.complete){tx.accountingStatus='Pending: cost of these coins is not known';return false}
+    lines=gasLines(coinFee,coinFee.booked.value,coinFee.booked.gain);
+    if(!lines.length){tx.accountingStatus='Not posted: under one cent, added to the next fee';return false}
+    return Boolean(saveJournalEntry(tx,lines,`${tx.type} · ${tx.asset}`));
+  }
   if(!Number.isFinite(gross)||gross<=0){tx.accountingStatus='Pending: missing reporting-currency price';return false}
-  const fee=transactionFee(tx);
+  const fee=coinFee?0:transactionFee(tx);
   if(fee===null){tx.accountingStatus='Pending: fee needs valuation';return false}
   const valuedFee=moneyRound(fee);
   if(!Number.isFinite(valuedFee)||valuedFee<0){tx.accountingStatus='Pending: invalid fee';return false}
-  let lines=[];
+  if(coinFee?.unknownQty>1e-10){tx.accountingStatus='Pending: cost of the coins paid as gas is not known';return false}
+  // Gas paid in coins: what those coins cost leaves the crypto account.
+  const gasCost=coinFee?moneyRound(coinFee.costBasis):0,gasOut=gasCost>0?[journalLine('1100',0,gasCost,coinFee.asset,coinFee.qty)]:[];
   if(tx.type==='Buy'){
-    lines=[journalLine('1100',gross+valuedFee,0,tx.asset,Number(tx.qty)||0),journalLine('1000',0,gross+valuedFee)];
+    lines=[journalLine('1100',gross+valuedFee+gasCost,0,tx.asset,Number(tx.qty)||0),journalLine('1000',0,gross+valuedFee),...gasOut];
   }else if(tx.type==='Sell'){
-    const tax=taxResults||calculateTaxResults(db.transactions,db.settings.method,{cashFeesOnly:true});
-    tax.byId||=new Map(tax.sales.map(item=>[Number(item.tx.id),item]));
-    const sale=tax.byId.get(Number(tx.id));
+    const results=tax();
+    results.byId||=new Map(results.sales.map(item=>[Number(item.tx.id),item]));
+    const sale=results.byId.get(Number(tx.id));
     if(!sale||!sale.complete){tx.accountingStatus=sale?.unknownQty>1e-10?'Pending: cost basis incomplete':'Pending: sale needs price or fee review';return false}
-    if(sale.fee===null){tx.accountingStatus='Pending: fee needs valuation';return false}
-    const saleGross=moneyRound(sale.grossProceeds),saleFee=moneyRound(sale.fee),basis=moneyRound(sale.costBasis);
-    if(!Number.isFinite(saleGross)||!Number.isFinite(saleFee)||!Number.isFinite(basis)||saleGross<saleFee||basis<0){tx.accountingStatus='Pending: invalid sale values';return false}
-    lines=[journalLine(TxFlows.labelOf(tx)?.id==='payment'?'5200':'1000',saleGross-saleFee,0),journalLine('1100',0,basis,tx.asset,Number(tx.qty)||0)];
-    if(saleFee>0)lines.push(journalLine('5000',saleFee,0));
-    const gain=moneyRound(saleGross-basis);
+    const saleGross=moneyRound(sale.grossProceeds),saleFee=valuedFee,basis=moneyRound(sale.costBasis),gasValue=coinFee?moneyRound(coinFee.value??coinFee.costBasis):0;
+    if(!Number.isFinite(saleGross)||!Number.isFinite(basis)||saleGross<saleFee||basis<0){tx.accountingStatus='Pending: invalid sale values';return false}
+    lines=[journalLine(TxFlows.labelOf(tx)?.id==='payment'?'5200':'1000',saleGross-saleFee,0),journalLine('1100',0,basis,tx.asset,Number(tx.qty)||0),...gasOut];
+    if(saleFee+gasValue>0)lines.push(journalLine('5000',saleFee+gasValue,0));
+    const gain=moneyRound(saleGross-basis+gasValue-gasCost);
     if(gain>0)lines.push(journalLine('4000',0,gain));
     else if(gain<0)lines.push(journalLine('5100',Math.abs(gain),0));
-  }else if(tx.type==='Reward'){
-    if(valuedFee>0){tx.accountingStatus='Pending: reward fee needs review';return false}
-    lines=[journalLine('1100',gross,0,tx.asset,Number(tx.qty)||0),journalLine('4100',0,gross)];
-  }else if(tx.type==='Fee'){
-    if(valuedFee>0){tx.accountingStatus='Pending: fee transaction needs review';return false}
-    lines=[journalLine('5000',gross,0),journalLine('1100',0,gross,tx.asset,Number(tx.qty)||0)];
   }else{
-    tx.accountingStatus='Pending: movement needs wallet/account mapping';
-    return false;
+    if(valuedFee>0){tx.accountingStatus='Pending: reward fee needs review';return false}
+    lines=[journalLine('1100',gross+gasCost,0,tx.asset,Number(tx.qty)||0),journalLine('4100',0,gross),...gasOut];
   }
   return Boolean(saveJournalEntry(tx,lines,`${tx.type} · ${tx.asset}`));
 }
 function postPendingTransactions(transactions){
   refreshFakes();
-  const tax=transactions.some(tx=>tx.type==='Sell')?calculateTaxResults(db.transactions,db.settings.method,{cashFeesOnly:true}):null;
+  const tax=transactions.some(usesCoinCost)?calculateTaxResults(db.transactions,db.settings.method):null;
   for(const tx of transactions)postTransaction(tx,tax);
 }
 function rebuildPostedSales(){
-  for(const tx of db.transactions.filter(item=>item.type==='Sell'&&activeJournalEntry(item.id))){
-    reverseJournalEntries(tx,'Cost-basis method changed');
-    postTransaction(tx);
-  }
+  const posted=db.transactions.filter(tx=>usesCoinCost(tx)&&activeJournalEntry(tx.id));
+  for(const tx of posted)reverseJournalEntries(tx,'Cost-basis method changed');
+  postPendingTransactions(posted);
 }
 function transactionCurrency(tx){
   if(tx.priceCurrency)return tx.priceCurrency;
@@ -217,11 +244,11 @@ function isLongTermHolding(acquiredDate,soldDate){
   anniversary.setUTCFullYear(anniversary.getUTCFullYear()+1);
   return sold>anniversary;
 }
-// cashFeesOnly: the journal cannot book a fee paid in coins yet, so such records stay pending there.
-function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
-  const feeOf=cashFeesOnly?transactionFee:transactionFeeValue;
-  if(!costBasisMethods.includes(method))return{supported:false,method,sales:[],lots:[],totalProceeds:0,totalKnownBasis:0,totalGain:0,completeCount:0,missingPriceCount:0,unknownBasisCount:0};
-  const inventories=new Map(),sales=[],pairedDeposits=new Set(),transferOut=new Map();
+// sales: every Sell. gas: every fee paid in coins that is not part of a purchase or sale; spending those coins is a disposal too.
+// fees: every fee paid in coins, by transaction, with what the coins were worth and what they cost.
+function calculateTaxResults(transactions,method){
+  if(!costBasisMethods.includes(method))return{supported:false,method,sales:[],gas:[],fees:new Map(),lots:[],totalProceeds:0,totalKnownBasis:0,totalGain:0,gasGain:0,realizedGain:0,gasOpen:0,completeCount:0,missingPriceCount:0,unknownBasisCount:0};
+  const inventories=new Map(),sales=[],gas=[],fees=new Map(),pairedDeposits=new Set(),transferOut=new Map();
   const ordered=transactions.filter(tx=>!TxFlows.isFake(tx)).map((tx,index)=>({tx,index})).sort((a,b)=>String(a.tx.date||'').localeCompare(String(b.tx.date||''))||a.index-b.index);
   // Within a day, follow the clock when every record of that day has a time (many files list the newest first).
   for(let start=0;start<ordered.length;){
@@ -314,12 +341,17 @@ function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
     return{costBasis,unknownQty,matches};
   };
   // A fee paid in coins uses those coins up, so it costs what they cost. Coins without a known cost count at their price that day.
-  const chargeFee=tx=>{
-    const quantity=TxFlows.separateFee(tx),fee=feeOf(tx);
+  const chargeFee=(tx,separate=false)=>{
+    const quantity=TxFlows.separateFee(tx),fee=transactionFeeValue(tx);
     if(quantity<=tolerance)return fee;
-    const used=takeLots(lotsFor(String(tx.feeAsset).trim().toUpperCase(),accountKey(tx)),quantity);
-    if(cashFeesOnly)return fee;
+    const asset=String(tx.feeAsset).trim().toUpperCase(),used=takeLots(lotsFor(asset,accountKey(tx)),quantity);
+    coinFee(tx,asset,quantity,fee,used,separate);
     return used.unknownQty<=tolerance?used.costBasis:fee===null?null:used.costBasis+fee*used.unknownQty/quantity;
+  };
+  const coinFee=(tx,asset,qty,value,used,separate)=>{
+    const complete=value!==null&&used.unknownQty<=tolerance;
+    const item={tx,asset:WalletSync.assetLabel(asset),assetId:asset,qty,value,costBasis:used.costBasis,unknownQty:used.unknownQty,matches:used.matches,complete,gain:complete?value-used.costBasis:null};
+    fees.set(tx,item);if(separate)gas.push(item);
   };
   let eventOrder=0;
   for(const {tx} of ordered){
@@ -332,7 +364,7 @@ function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
       const basis=tx.type==='Deposit'?null:transactionPrice(tx);
       const lot={qty,basis,unitBasis:basis===null?null:basis/qty,date:tx.date,type:tx.type,sequence:currentOrder,tx};
       lotsFor(asset,accountKey(tx),true).push(lot);
-      const fee=chargeFee(tx);
+      const fee=chargeFee(tx,tx.type==='Deposit');
       if(basis!==null&&lot.qty>tolerance){lot.basis=fee===null?null:lot.basis+fee;lot.unitBasis=fee===null?null:lot.basis/lot.qty}
       continue;
     }
@@ -354,12 +386,16 @@ function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
         consume-=removed;
       }
       if(move>tolerance)destination.push({qty:move,basis:null,unitBasis:null,date:tx.date,type:'Transfer (basis unknown)',sequence:currentOrder,tx});
-      chargeFee(tx);
+      chargeFee(tx,true);
       continue;
     }
-    // Gas without a sale still uses up coins; it is reported as a fee, not as a loss.
-    if(tx.type==='Fee'){takeLots(lotsFor(asset,accountKey(tx)),qty);continue}
-    if(tx.type!=='Sell'){chargeFee(tx);continue}
+    // The gas itself is an expense, not a loss. Only the change in price since the coins were bought is a gain or loss.
+    if(tx.type==='Fee'){
+      const value=transactionPrice(tx),cash=asset===db.settings.currency&&value!==null;
+      coinFee(tx,asset,qty,value,cash?{costBasis:value,unknownQty:0,matches:[]}:takeLots(lotsFor(asset,accountKey(tx)),qty),true);
+      continue;
+    }
+    if(tx.type!=='Sell'){chargeFee(tx,true);continue}
     const{costBasis,unknownQty,matches}=takeLots(lotsFor(asset,accountKey(tx)),qty);
     const grossProceeds=transactionPrice(tx);
     const fee=chargeFee(tx);
@@ -367,13 +403,22 @@ function calculateTaxResults(transactions,method,{cashFeesOnly=false}={}){
     const complete=netProceeds!==null&&unknownQty<=tolerance;
     sales.push({tx,asset:WalletSync.assetLabel(asset),qty,grossProceeds,fee,netProceeds,costBasis,unknownQty,complete,gain:complete?netProceeds-costBasis:null,matches});
   }
+  // Most gas fees are a few cents or less. What rounding leaves over goes to the next fee, so the ledger total is right to the cent.
+  let overValue=0,overGain=0;
+  for(const item of gas){
+    if(!item.complete)continue;
+    const value=Math.max(0,moneyRound(item.value+overValue)),gain=Math.min(value,moneyRound(item.gain+overGain));
+    overValue+=item.value-value;overGain+=item.gain-gain;
+    item.booked={value,gain};
+  }
+  const gasGain=gas.reduce((sum,item)=>sum+(item.gain??0),0),totalGain=sales.reduce((sum,sale)=>sum+(sale.gain??0),0);
   // What is left: every lot still held, with its cost (null when unknown).
   const lots=[...inventories].flatMap(([asset,accounts])=>[...accounts].flatMap(([account,list])=>list.filter(lot=>lot.qty>tolerance).map(lot=>({...lot,asset,account}))));
   const knownProceeds=sales.reduce((sum,sale)=>sum+(sale.grossProceeds??0),0);
   const totalKnownBasis=sales.reduce((sum,sale)=>sum+sale.costBasis,0);
   return{
-    supported:true,method,sales,lots,totalProceeds:knownProceeds,totalKnownBasis,
-    totalGain:sales.reduce((sum,sale)=>sum+(sale.gain??0),0),
+    supported:true,method,sales,gas,fees,lots,totalProceeds:knownProceeds,totalKnownBasis,
+    totalGain,gasGain,realizedGain:totalGain+gasGain,gasOpen:gas.filter(item=>!item.complete).length,
     completeCount:sales.filter(sale=>sale.complete).length,
     missingPriceCount:sales.filter(sale=>sale.grossProceeds===null).length,
     unknownBasisCount:sales.filter(sale=>sale.unknownQty>tolerance).length
@@ -618,8 +663,9 @@ function dashboard(){
   const hasMarketValue=portfolioHoldings.length>0&&missingMarketPrices<portfolioHoldings.length;
   const portfolioNote=!portfolioHoldings.length?'No net holdings from recorded activity':missingMarketPrices?`${missingMarketPrices} of ${portfolioHoldings.length} assets need a current price`:`Prices updated ${latestMarketUpdate?new Date(latestMarketUpdate).toLocaleString():'—'}`;
   const taxResults=calculateTaxResults(db.transactions,db.settings.method);
-  const realizedMetric=!taxResults.supported?'Method unsupported':!taxResults.sales.length?'No disposals':taxResults.completeCount===taxResults.sales.length?money(taxResults.totalGain):taxResults.completeCount?statusBadge(`Partial · ${money(taxResults.totalGain)}`,'warning'):'Incomplete';
-  const realizedNote=!taxResults.supported?'Choose FIFO, LIFO or Average Cost':!taxResults.sales.length?'No Sell transactions recorded':`${taxResults.completeCount} of ${taxResults.sales.length} disposals fully priced and matched`;
+  const gasDone=taxResults.gas.length-taxResults.gasOpen;
+  const realizedMetric=!taxResults.supported?'Method unsupported':!taxResults.sales.length&&!gasDone?'No disposals':taxResults.completeCount===taxResults.sales.length?money(taxResults.realizedGain):taxResults.completeCount||gasDone?statusBadge(`Partial · ${money(taxResults.realizedGain)}`,'warning'):'Incomplete';
+  const realizedNote=!taxResults.supported?'Choose FIFO, LIFO or Average Cost':!taxResults.sales.length?(gasDone?`No sales. From coins paid as gas (${plural(gasDone,'fee')})`:'No Sell transactions recorded'):`${taxResults.completeCount} of ${taxResults.sales.length} disposals fully priced and matched${gasDone?', gas included':''}`;
   const holdingRows=portfolioHoldings.length?portfolioHoldings.map(item=>{
     const price=marketPriceFor(item.id),value=price?price.price*item.qty:null;
     const allocation=value!==null&&marketValue>0?`${(value/marketValue*100).toFixed(1)}%`:'—';
@@ -1133,7 +1179,8 @@ async function priceMissingTransactions(transactions,onProgress=()=>{}){
       updated++;
     }
   }
-  postPendingTransactions(newlyPriced);
+  // A new price can complete the cost of sales and gas that were waiting for it.
+  if(updated){const fresh=new Set(newlyPriced);postPendingTransactions(db.transactions.filter(tx=>fresh.has(tx)||(usesCoinCost(tx)&&!isPosted(tx))))}
   if(updated)save();
   return{attempted:missing.length,updated,failures};
 }
@@ -1828,11 +1875,23 @@ async function syncSolanaAddress(address=document.getElementById('solanaAddress'
 function accounts(){shell('Chart of Accounts',`<section class="card"><div class="head"><h2>Ledger accounts</h2><button class="btn" onclick="newAccount()">+ Add account</button></div><table><thead><tr><th>CODE</th><th>ACCOUNT</th><th>TYPE</th></tr></thead><tbody>${db.accounts.map(a=>`<tr><td>${esc(a[0])}</td><td>${esc(a[1])}</td><td>${esc(a[2])}</td></tr>`).join('')}</tbody></table></section><div class="notice">Automatic journals use the standard cash, crypto asset, fee, realized gain/loss, and rewards accounts. Movement transactions remain pending until wallet/account mapping is available.</div>`)}
 function newAccount(){let c=prompt('Account code?');if(!c)return;let n=prompt('Account name?');if(!n)return;let t=prompt('Type: Asset, Liability, Equity, Income or Expense','Asset');if(t){db.accounts.push([c,n,t]);save();render()}}
 function retryJournalPosting(){
-  postPendingTransactions(db.transactions.filter(tx=>!activeJournalEntry(tx.id)));
+  postPendingTransactions(db.transactions.filter(tx=>!isPosted(tx)));
   save();render();
 }
 function usesUSTaxProfile(){
   return /^(us|usa|united states|united states of america)$/i.test(String(db.settings.country||'').trim());
+}
+// Gas paid in coins, added up per day and purchase date: single fees are too small to round to cents.
+function usGasDispositionRows(result,year){
+  const groups=new Map();
+  for(const item of result.gas.filter(item=>transactionYear(item.tx)===year))for(const match of item.matches){
+    const known=match.basis!==null&&item.value!==null,key=[item.tx.date,item.assetId,match.date,known].join('|');
+    if(!groups.has(key))groups.set(key,{sale:{tx:{id:'',date:item.tx.date},asset:item.asset},match:{date:match.date,quantity:0,basis:known?0:null},proceeds:known?0:null,gain:known?0:null,term:isLongTermHolding(match.date,item.tx.date),gas:0});
+    const group=groups.get(key),worth=item.value===null?null:item.value*match.quantity/item.qty;
+    group.gas++;group.match.quantity+=match.quantity;
+    if(known){group.match.basis+=match.basis;group.proceeds+=worth;group.gain+=worth-match.basis}
+  }
+  return [...groups.values()];
 }
 function usTaxDispositionRows(result,year){
   return result.sales.filter(sale=>transactionYear(sale.tx)===year).flatMap(sale=>{
@@ -1843,7 +1902,7 @@ function usTaxDispositionRows(result,year){
       const term=isLongTermHolding(match.date,sale.tx.date);
       return{sale,match,proceeds,gain,term};
     });
-  });
+  }).concat(usGasDispositionRows(result,year));
 }
 function usTaxIncomeRows(transactions,year){
   return transactions.filter(tx=>tx.type==='Reward'&&!TxFlows.isFake(tx)&&transactionYear(tx)===year).map(tx=>({tx,amount:transactionPrice(tx)}));
@@ -1857,7 +1916,7 @@ function downloadUsTaxCsv(){
   const rows=[['Tax year','Event','Asset','Quantity','Date acquired','Date sold or received','Holding period','Proceeds or income (USD)','Cost basis (USD)','Gain or loss (USD)','Status','Transaction ID']];
   for(const item of dispositions){
     const {sale,match,proceeds,gain,term}=item;
-    rows.push([year,'Disposition',sale.asset,match.quantity,match.date||'Unknown',sale.tx.date,term===null?'Unclassified':term?'Long-term':'Short-term',proceeds===null?'':moneyRound(proceeds),match.basis===null?'':moneyRound(match.basis),gain===null?'':moneyRound(gain),gain===null?'Incomplete':'Estimate',sale.tx.id]);
+    rows.push([year,item.gas?'Gas paid in coins':'Disposition',sale.asset,match.quantity,match.date||'Unknown',sale.tx.date,term===null?'Unclassified':term?'Long-term':'Short-term',proceeds===null?'':moneyRound(proceeds),match.basis===null?'':moneyRound(match.basis),gain===null?'':moneyRound(gain),gain===null?'Incomplete':'Estimate',item.gas?plural(item.gas,'fee'):sale.tx.id]);
   }
   for(const item of income){
     rows.push([year,'Recorded reward income',item.tx.asset,item.tx.qty,'',item.tx.date,'',item.amount===null?'':moneyRound(item.amount),'','',item.amount===null?'Price needed':'Review classification',item.tx.id]);
@@ -1873,7 +1932,7 @@ function downloadUsTaxCsv(){
 function journal(){
   const entries=[...db.journalEntries].sort((a,b)=>String(b.date).localeCompare(String(a.date))||String(b.id).localeCompare(String(a.id)));
   const activeCount=entries.filter(entry=>entry.status==='Posted'&&!entry.isReversal).length;
-  const pending=db.transactions.filter(tx=>!activeJournalEntry(tx.id));
+  const pending=db.transactions.filter(tx=>!isPosted(tx));
   const ledger=new Map(db.accounts.map(account=>[String(account[0]),{code:String(account[0]),name:String(account[1]),type:String(account[2]),debit:0,credit:0}]));
   for(const entry of entries){
     if(!['Posted','Reversed'].includes(entry.status))continue;
@@ -1897,11 +1956,11 @@ function journal(){
   const pendingRows=pending.length?listRows(pending,tx=>`<tr><td>${esc(tx.date)}</td><td>${esc(tx.asset)}</td><td>${esc(tx.type)}</td><td>${money(tx.price>0?val(tx):0)}</td><td><span class="tag pending">${esc(journalStatus(tx))}</span></td><td><button class="btn alt" onclick="editTransaction(${Number(tx.id)})">Review</button></td></tr>`,6):'<tr><td colspan="6" class="empty-state">No transactions are waiting for journal posting.</td></tr>';
   const lineDetails=entries.length?entries.slice(0,LIST_LIMIT).map(entry=>`<details class="journal-detail"><summary>${esc(entry.id)} · ${esc(entry.date)} · ${esc(entry.memo)} (${esc(entry.status)})</summary><div class="tablewrap"><table><thead><tr><th>ACCOUNT</th><th>DETAIL</th><th>DEBIT</th><th>CREDIT</th></tr></thead><tbody>${(entry.lines||[]).map(line=>`<tr><td>${esc(line.accountCode)} · ${esc(line.accountName)}</td><td>${line.asset?`${quantity(line.quantity)} ${esc(line.asset)}`:''}</td><td>${moneyIn(line.debit,entry.currency)}</td><td>${moneyIn(line.credit,entry.currency)}</td></tr>`).join('')}</tbody></table></div></details>`).join(''):'<p class="small">Posted journal lines will appear here.</p>';
   shell('General Ledger',`<div class="grid stats"><section class="card metric-card"><span class="metric-label">Posted entries</span><strong class="metric">${activeCount}</strong><span class="metric-note">Active journal entries</span></section><section class="card metric-card"><span class="metric-label">Pending transactions</span><strong class="metric">${pending.length}</strong><span class="metric-note">Need pricing, basis, or account mapping</span></section><section class="card metric-card"><span class="metric-label">Trial balance</span><strong class="metric">${totalDebit===totalCredit?'Balanced':'Out of balance'}</strong><span class="metric-note">Debits ${moneyIn(totalDebit/100,db.settings.currency)} · Credits ${moneyIn(totalCredit/100,db.settings.currency)}</span></section></div>
-  <section class="card"><div class="head"><div><h2>Posting queue</h2><div class="small">Eligible imports post automatically. Retry after fixing price or transaction details.</div></div><button class="btn alt" onclick="retryJournalPosting()">Retry eligible transactions</button></div><div class="tablewrap"><table><thead><tr><th>DATE</th><th>ASSET</th><th>TYPE</th><th>VALUE</th><th>STATUS</th><th></th></tr></thead><tbody>${pendingRows}</tbody></table></div><div class="notice">Unpriced records, unsupported types, crypto-denominated fees without a valuation, and movements needing wallet/account mapping remain unposted. They are not forced into balancing suspense entries.</div></section>
+  <section class="card"><div class="head"><div><h2>Posting queue</h2><div class="small">Eligible imports post automatically. Retry after fixing price or transaction details.</div></div><button class="btn alt" onclick="retryJournalPosting()">Retry eligible transactions</button></div><div class="tablewrap"><table><thead><tr><th>DATE</th><th>ASSET</th><th>TYPE</th><th>VALUE</th><th>STATUS</th><th></th></tr></thead><tbody>${pendingRows}</tbody></table></div><div class="notice">Unpriced records, unsupported types, fees paid in coins whose cost or price is not known, and movements needing wallet/account mapping remain unposted. They are not forced into balancing suspense entries.</div></section>
   <section class="card section"><h2>Trial balance</h2><div class="tablewrap"><table><thead><tr><th>CODE</th><th>ACCOUNT</th><th>TYPE</th><th>DEBIT BALANCE</th><th>CREDIT BALANCE</th></tr></thead><tbody>${trialRows}</tbody><tfoot><tr><th colspan="3">Totals</th><th>${moneyIn(totalDebit/100,db.settings.currency)}</th><th>${moneyIn(totalCredit/100,db.settings.currency)}</th></tr></tfoot></table></div></section>
   <section class="card section"><h2>Journal register</h2><div class="tablewrap"><table><thead><tr><th>DATE</th><th>ENTRY</th><th>TX ID</th><th>MEMO</th><th>STATUS</th><th>CURRENCY</th><th>DEBITS</th><th>CREDITS</th></tr></thead><tbody>${entryRows}</tbody></table></div></section>
   <section class="card section"><h2>Journal lines</h2>${lineDetails}</section>
-  <div class="notice">Entries use the current chart of accounts and selected reporting currency. This initial posting engine supports valued buys, complete-basis sells, rewards, and crypto-denominated fee transactions. It is not a certified accounting system; review the mapping and your accountant’s policies.</div>`);
+  <div class="notice">Entries use the current chart of accounts and selected reporting currency. This initial posting engine supports valued buys, complete-basis sells, rewards, and network fees paid in coins with a known cost. It is not a certified accounting system; review the mapping and your accountant’s policies.</div>`);
 }
 function tax(){
   const usProfile=usesUSTaxProfile(),currentYear=new Date().getFullYear();
@@ -1915,10 +1974,11 @@ function tax(){
   const income=usProfile?(currencyReady?usTaxIncomeRows(db.transactions,selectedYear):[]):[];
   const incomeTotal=income.reduce((sum,item)=>sum+(item.amount||0),0);
   const incomeMissingCount=income.filter(item=>item.amount===null).length;
-  const totalProceeds=usProfile?sales.reduce((sum,sale)=>sum+(sale.netProceeds||0),0):result.totalProceeds;
-  const totalBasis=usProfile?sales.reduce((sum,sale)=>sum+sale.costBasis,0):result.totalKnownBasis;
+  const gas=usProfile?(currencyReady?result.gas.filter(item=>transactionYear(item.tx)===selectedYear):[]):result.gas,gasDone=gas.filter(item=>item.complete),gasSum=pick=>gasDone.reduce((sum,item)=>sum+pick(item),0),gasGain=gasSum(item=>item.gain);
+  const totalProceeds=usProfile?sales.reduce((sum,sale)=>sum+(sale.netProceeds||0),0)+gasSum(item=>item.value):result.totalProceeds;
+  const totalBasis=usProfile?sales.reduce((sum,sale)=>sum+sale.costBasis,0)+gasSum(item=>item.costBasis):result.totalKnownBasis;
   const completeSales=sales.filter(sale=>sale.complete);
-  const totalGain=usProfile?completeSales.reduce((sum,sale)=>sum+sale.gain,0):result.totalGain;
+  const totalGain=completeSales.reduce((sum,sale)=>sum+sale.gain,0)+gasGain;
   const completeCount=usProfile?completeSales.length:result.completeCount;
   const missingPriceCount=usProfile?sales.filter(sale=>sale.grossProceeds===null).length:result.missingPriceCount;
   const unknownBasisCount=usProfile?sales.filter(sale=>sale.unknownQty>1e-10).length:result.unknownBasisCount;
@@ -1926,8 +1986,8 @@ function tax(){
   const longGain=dispositions.filter(item=>item.term===true&&item.gain!==null).reduce((sum,item)=>sum+item.gain,0);
   const proceedsNote=usProfile?`${selectedYear} tax year · net of recorded fees`:missingPriceCount?`${missingPriceCount} sale${missingPriceCount===1?'':'s'} missing a usable price`:`${sales.length} recorded sale${sales.length===1?'':'s'}`;
   const basisNote=unknownBasisCount?`${unknownBasisCount} disposal${unknownBasisCount===1?'':'s'} with unknown basis`:'Matched from recorded acquisition lots';
-  const gainLabel=!result.supported?'Method unsupported':!sales.length?'No disposals':completeCount?money(totalGain):'Incomplete';
-  const gainNote=usProfile?`${money(shortGain)} short-term · ${money(longGain)} long-term`:!result.supported?'Select FIFO, LIFO or Average Cost':`${completeCount} of ${sales.length} disposals fully calculated`;
+  const gainLabel=!result.supported?'Method unsupported':!sales.length&&!gasDone.length?'No disposals':completeCount||gasDone.length?money(totalGain):'Incomplete';
+  const gainNote=usProfile?`${money(shortGain)} short-term · ${money(longGain)} long-term`:!result.supported?'Select FIFO, LIFO or Average Cost':`${completeCount} of ${sales.length} sales fully calculated${gasDone.length?` · ${money(gasGain)} from gas`:''}`;
   const legacyRows=sales.length?listRows(sales,sale=>{
     const fee=sale.fee===null?statusBadge('Not available'):money(sale.fee);
     const basis=sale.unknownQty>1e-10?(sale.costBasis?`${money(sale.costBasis)} known · ${quantity(sale.unknownQty)} ${esc(sale.asset)} unknown`:`Unknown · ${quantity(sale.unknownQty)} ${esc(sale.asset)}`):money(sale.costBasis);
@@ -1944,11 +2004,12 @@ function tax(){
   const feeUnknown=sales.filter(sale=>sale.fee===null).length;
   const unreviewed=sales.filter(sale=>sale.tx.status!=='Reviewed').length;
   const warningParts=[];
+  if(gas.length)warningParts.push(`Gas paid in coins: ${plural(gasDone.length,'fee')} worth ${money(gasSum(item=>item.value))} with a cost of ${money(gasSum(item=>item.costBasis))}, a ${gasGain<0?'loss':'gain'} of ${money(Math.abs(gasGain))}, included in the realized gain / loss.${gas.length>gasDone.length?` ${plural(gas.length-gasDone.length,'fee')} left out because the cost or price of the coins is not known.`:''}`);
   if(usProfile){
     warningParts.push('US federal estimate only. The CSV is a workpaper, not Form 8949, Schedule D, a tax return, or tax advice.');
     warningParts.push('Lots are separated by recorded account. Basis continuity is estimated only for matched same-hash wallet transfers with matching asset/event and near-equal quantity; transfer lot allocation follows acquisition order. Unmatched movements, exact-lot identification, and 1099-DA reconciliation still require review. Do not file this estimate as-is.');
     warningParts.push('Recorded Reward transactions are shown as ordinary-income candidates at their entered fair market value. Confirm the type, receipt date/time, USD valuation, and tax treatment; other income types are not automatically included.');
-    warningParts.push('Crypto-denominated network fees may be separate taxable dispositions and are not included in this report. Review fee events and missing/unknown basis manually.');
+    warningParts.push('Network fees paid in coins are included as separate dispositions, added up per day, at their value that day. Gas on a purchase or sale is part of that purchase or sale instead. Confirm this treatment.');
     if(!currencyReady)warningParts.push('Set the workspace reporting currency to USD and enter reviewed USD values before calculating or exporting a US report.');
     if(unknownBasisCount)warningParts.push('Some dispositions have unknown cost basis because acquisition records are missing or deposits have not been reconciled.');
     if(missingPriceCount)warningParts.push('Some disposals lack a usable USD proceeds value.');
@@ -1969,10 +2030,10 @@ function tax(){
   const unsupportedOption=!costBasisMethods.includes(db.settings.method)?`<option selected disabled>${esc(db.settings.method)} (not supported)</option>`:'';
   const yearOptions=years.map(year=>`<option value="${year}" ${year===selectedYear?'selected':''}>${year}</option>`).join('');
   const stats=`<div class="grid stats ${usProfile?'us-tax-stats':''}">
-    <div class="card"><div class="muted">${usProfile?'Disposals recorded': 'Disposals recorded'}</div><div class="metric">${sales.length}</div><div class="metric-note">${usProfile?`${selectedYear} tax year`:'Explicit Sell records'}</div></div>
+    <div class="card"><div class="muted">${usProfile?'Disposals recorded': 'Disposals recorded'}</div><div class="metric">${sales.length}</div><div class="metric-note">${`${usProfile?`${selectedYear} tax year`:'Explicit Sell records'}${gasDone.length?` · plus ${plural(gasDone.length,'gas fee')}`:''}`}</div></div>
     <div class="card"><div class="muted">${usProfile?'Net proceeds':'Gross sale proceeds'}</div><div class="metric">${currencyReady?money(totalProceeds):'USD required'}</div><div class="metric-note">${esc(proceedsNote)}</div></div>
     <div class="card"><div class="muted">Known cost basis</div><div class="metric">${currencyReady?money(totalBasis):'USD required'}</div><div class="metric-note">${esc(basisNote)}</div></div>
-    <div class="card"><div class="muted">Realized gain / loss</div><div class="metric">${currencyReady?(completeCount===sales.length&&sales.length?gainLabel:completeCount?statusBadge(`Partial · ${gainLabel}`,'warning'):gainLabel):'USD required'}</div><div class="metric-note">${esc(gainNote)}</div></div>
+    <div class="card"><div class="muted">Realized gain / loss</div><div class="metric">${currencyReady?(completeCount===sales.length?gainLabel:completeCount||gasDone.length?statusBadge(`Partial · ${gainLabel}`,'warning'):gainLabel):'USD required'}</div><div class="metric-note">${esc(gainNote)}</div></div>
     ${usProfile?`<div class="card"><div class="muted">Recorded reward income</div><div class="metric">${currencyReady?money(incomeTotal):'USD required'}</div><div class="metric-note">${incomeMissingCount?`${incomeMissingCount} need valuation`:'Ordinary-income candidates · review classification'}</div></div>`:''}
   </div>`;
   const taxControls=usProfile
